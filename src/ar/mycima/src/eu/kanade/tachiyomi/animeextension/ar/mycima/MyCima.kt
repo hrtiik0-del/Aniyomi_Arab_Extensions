@@ -55,7 +55,7 @@ class MyCima : Source() {
         val bg = selectFirst("span.BG--GridItem")
         val style = bg?.attr("style")?.ifBlank { null } ?: bg?.attr("data-lazy-style")
         val fromStyle = style?.let {
-            Regex("""url\((.*?)\)""").find(it)?.groupValues?.get(1)?.trim('\\'', '"', ' ')
+            Regex("""url\((.*?)\)""").find(it)?.groupValues?.get(1)?.removeSurrounding("'").trim('"', ' ')
         }
         val img = selectFirst("img")
         return fromStyle?.takeIf { it.startsWith("http") }
@@ -114,7 +114,7 @@ class MyCima : Source() {
                 .ifBlank { null }
             thumbnail_url = doc.selectFirst("wecima.separated--top")?.let { el ->
                 Regex("""url\((.*?)\)""").find(el.attr("style").ifBlank { el.attr("data-lazy-style") })
-                    ?.groupValues?.get(1)?.trim('\\'', '"', ' ')
+                    ?.groupValues?.get(1)?.removeSurrounding("'").trim('"', ' ')
             }?.takeIf { it.startsWith("http") } ?: thumbnail_url
             status = SAnime.UNKNOWN
         }
