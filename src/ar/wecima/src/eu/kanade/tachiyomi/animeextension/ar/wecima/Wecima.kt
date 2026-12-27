@@ -1,0 +1,173 @@
+package eu.kanade.tachiyomi.animeextension.ar.wecima
+
+import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Video
+import extensions.utils.Source
+import extensions.utils.get
+import kotlinx.coroutines.CancellationException
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import java.net.URLEncoder
+
+class Wecima : Source() {
+    override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
+    override val name = "Wecima"
+    override val lang = "ar"
+    override val baseUrl = "https://wecima.tips"
+    override val supportsLatest = true
+
+    private val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    private fun headers(ref: String? = null) = Headers.Builder()
+        .add("User-Agent", ua)
+        .add("Accept-Language", "ar,en-US;q=0.9")
+        .apply { ref?.let { add("Referer", it) } }
+        .build()
+
+    private suspend fun body(url: String, ref: String? = null): Pair<String, String>? = try {
+        val response = client.get(url.toHttpUrl(), headers(ref), ensureSuccess = false)
+        if (response.isSuccessful) response.body.string() to response.request.url.toString() else null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    private suspend fun page(url: String, ref: String? = null): Document? =
+        body(url, ref)?.let { Jsoup.parse(it.first, it.second) }
+
+    private fun Element.toAnime(): SAnime? {
+        val a = if (tagName() == "a") this else selectFirst("a[href]") ?: return null
+        val href = a.attr("abs:href")
+        if (!href.startsWith(baseUrl)) return null
+        val title = selectFirst("h2,h3,.Title,.title,.name")?.text()?.trim()
+            ?.takeIf { it.isNotBlank() } ?: a.attr("title").ifBlank { a.text().trim() }
+        if (title.isBlank()) return null
+        val img = selectFirst("img") ?: a.selectFirst("img")
+        return SAnime.create().apply {
+            url = href
+            this.title = title
+            thumbnail_url = img?.attr("abs:data-src")?.ifBlank { img.attr("abs:src") }
+        }
+    }
+
+    private fun Document.cards(): List<SAnime> {
+        val selectors = listOf("article", ".MovieList li", ".GridItem", ".Thumb--GridItem", ".PostItem", ".item")
+        val cards = selectors.flatMap { select(it).toList() }
+        val nodes = if (cards.isNotEmpty()) cards else select("a[href*='/movie/'],a[href*='/series/'],a[href*='/anime/']")
+        return nodes.mapNotNull { it.toAnime() }.distinctBy { it.url }
+    }
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val url = if (page > 1) "$baseUrl/page/$page/" else "$baseUrl/"
+        val doc = page(url) ?: return AnimesPage(emptyList(), false)
+        val items = doc.cards()
+        return AnimesPage(items, doc.selectFirst("a.next,a.next.page-numbers") != null)
+    }
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val q = URLEncoder.encode(query.trim(), "UTF-8")
+        val url = if (page > 1) "$baseUrl/page/$page/?s=$q" else "$baseUrl/?s=$q"
+        val doc = page(url) ?: return AnimesPage(emptyList(), false)
+        val items = doc.cards()
+        return AnimesPage(items, doc.selectFirst("a.next,a.next.page-numbers") != null)
+    }
+
+    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+        val doc = page(anime.url) ?: throw Exception("Wecima: تعذّر تحميل صفحة العمل")
+        return anime.apply {
+            title = doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() } ?: title
+            description = doc.selectFirst(".Story,.story,.Description,.description,[itemprop=description]")?.text()?.trim()
+                ?: doc.selectFirst("meta[name=description]")?.attr("content")
+            thumbnail_url = doc.selectFirst("meta[property=og:image]")?.attr("content")?.ifBlank { thumbnail_url } ?: thumbnail_url
+            genre = doc.select("a[href*='/category/'],a[href*='/genre/'],.Genres a")
+                .map { it.text().trim() }.filter { it.isNotBlank() }.distinct().joinToString(", ")
+            status = SAnime.UNKNOWN
+        }
+    }
+
+    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+        val doc = page(anime.url) ?: return emptyList()
+        val seen = mutableSetOf<String>()
+        val episodes = doc.select("a[href*='/watch/'],a[href*='/episode/']").mapNotNull { a ->
+            val href = a.attr("abs:href")
+            val label = a.text().trim().ifBlank { a.attr("title").trim() }
+            if (!href.startsWith(baseUrl) || label.isBlank() || !seen.add(href)) return@mapNotNull null
+            val number = Regex("\\d+").find(label)?.value?.toFloatOrNull() ?: seen.size.toFloat()
+            SEpisode.create().apply {
+                url = href
+                name = label
+                episode_number = number
+                preview_url = a.selectFirst("img")?.attr("abs:src")
+            }
+        }
+        if (episodes.isNotEmpty()) return episodes.sortedBy { it.episode_number }
+        val watch = doc.selectFirst("a[href*='/watch/'],a[href*='/watch-']")?.attr("abs:href") ?: return emptyList()
+        return listOf(SEpisode.create().apply {
+            url = watch
+            name = "مشاهدة"
+            episode_number = 1f
+        })
+    }
+
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+        val doc = page(episode.url) ?: return emptyList()
+        return doc.select("a[href],iframe[src],[data-url],[data-link],[data-embed]").mapNotNull { el ->
+            val raw = when {
+                el.hasAttr("href") -> el.attr("abs:href")
+                el.hasAttr("src") -> el.attr("abs:src")
+                el.hasAttr("data-url") -> el.attr("abs:data-url")
+                el.hasAttr("data-link") -> el.attr("abs:data-link")
+                else -> el.attr("abs:data-embed")
+            }.trim()
+            if (!raw.startsWith("http") || raw.startsWith(baseUrl)) return@mapNotNull null
+            val label = el.text().trim().ifBlank { el.attr("title").ifBlank { "سيرفر تشغيل" } }
+            Hoster(hosterUrl = raw, hosterName = label.take(80))
+        }.distinctBy { it.hosterUrl }
+    }
+
+    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+        val url = hoster.hosterUrl
+        val parsed = url.toHttpUrlOrNull() ?: return emptyList()
+        val data = body(url, "$baseUrl/") ?: return emptyList()
+        val doc = Jsoup.parse(data.first, data.second)
+        val streams = linkedSetOf<String>()
+        doc.select("video[src],source[src],a[href]").forEach { el ->
+            val candidate = if (el.hasAttr("src")) el.attr("abs:src") else el.attr("abs:href")
+            if (candidate.startsWith("http") && listOf(".m3u8", ".mp4", ".webm", ".mpd").any { candidate.contains(it, true) }) {
+                streams.add(candidate)
+            }
+        }
+        if (streams.isEmpty()) {
+            doc.select("iframe[src]").map { it.attr("abs:src") }
+                .filter { it.startsWith("http") && it.toHttpUrlOrNull()?.host != parsed.host }
+                .distinct().take(4).forEach { iframe ->
+                    val embedded = body(iframe, url) ?: return@forEach
+                    Jsoup.parse(embedded.first, embedded.second).select("video[src],source[src]").forEach { el ->
+                        val stream = el.attr("abs:src")
+                        if (stream.contains(".m3u8", true) || stream.contains(".mp4", true)) streams.add(stream)
+                    }
+                }
+        }
+        return streams.map { stream ->
+            val quality = Regex("(\\d{3,4})p", RegexOption.IGNORE_CASE).find(stream)?.groupValues?.get(1)?.toIntOrNull()
+            Video(
+                videoUrl = stream,
+                videoTitle = hoster.hosterName + " - " + (quality?.let { it.toString() + "p" } ?: "مباشر"),
+                resolution = quality,
+                headers = Headers.headersOf("User-Agent", ua, "Referer", url)
+            )
+        }.distinctBy { it.videoUrl }
+    }
+}
