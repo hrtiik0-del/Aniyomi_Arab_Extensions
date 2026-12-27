@@ -79,13 +79,20 @@ class Wecima : Source() {
         }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val url = if (page > 1) "$baseUrl/movies/recent/page/$page" else "$baseUrl/movies/recent"
+        // The live Wecima catalog uses /movies/top for its popular listing.
+        val url = if (page > 1) "$baseUrl/movies/top/page/$page" else "$baseUrl/movies/top"
         val doc = page(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
         return AnimesPage(items, doc.hasNextPage())
     }
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        // Latest films are listed at /movies; /movies/recent is not a live route.
+        val url = if (page > 1) "$baseUrl/movies/page/$page" else "$baseUrl/movies"
+        val doc = page(url) ?: return AnimesPage(emptyList(), false)
+        val items = doc.cards()
+        return AnimesPage(items, doc.hasNextPage())
+    }
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
