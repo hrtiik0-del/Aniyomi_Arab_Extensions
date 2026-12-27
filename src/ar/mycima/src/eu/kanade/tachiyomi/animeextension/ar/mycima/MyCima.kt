@@ -65,7 +65,8 @@ class MyCima : Source() {
 
     private fun Element.toAnime(): SAnime? {
         val link = selectFirst("div.Thumb--GridItem a[href]") ?: selectFirst("a[href]") ?: return null
-        val href = link.attr("abs:href").takeIf { it.isNotBlank() } ?: return null
+        val href: String = link.attr("abs:href")
+        if (href.isBlank()) return null
         val title = link.selectFirst("strong")?.ownText()?.trim()
             ?.ifBlank { null } ?: link.attr("title").ifBlank { link.text().trim() }
         if (title.isBlank()) return null
@@ -125,7 +126,7 @@ class MyCima : Source() {
             "div.EpisodesList a[href], .Seasons--Episodes a[href*='/episode/'], a.episode[href]"
         )
         val episodes = anchors.mapNotNull { a ->
-            val href = a.attr("abs:href")
+            val href: String = a.attr("abs:href")
             if (href.isBlank()) return@mapNotNull null
             val label = a.selectFirst(".episodetitle")?.text()?.trim()
                 ?: a.attr("title").ifBlank { a.text().trim() }
