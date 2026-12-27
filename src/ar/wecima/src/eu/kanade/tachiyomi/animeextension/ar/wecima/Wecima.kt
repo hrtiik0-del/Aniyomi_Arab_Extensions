@@ -75,7 +75,7 @@ class Wecima : Source() {
         select("a[href]").any { a ->
             val label = a.text().trim()
             val href = a.attr("abs:href")
-            label == "»" || label == "التالي" || href.contains("/page/") && href != location()
+            label == "»" || label == "التالي" || (href.contains("/page/") && href != location())
         }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
