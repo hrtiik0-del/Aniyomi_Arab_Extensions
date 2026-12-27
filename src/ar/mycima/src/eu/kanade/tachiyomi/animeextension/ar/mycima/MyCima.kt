@@ -55,7 +55,7 @@ class MyCima : Source() {
         val bg = selectFirst("span.BG--GridItem")
         val style = bg?.attr("style")?.ifBlank { null } ?: bg?.attr("data-lazy-style")
         val fromStyle = style?.let {
-            Regex("""url\((.*?)\)""").find(it)?.groupValues?.get(1)?.removeSurrounding("'").trim('"', ' ')
+            Regex("""url\((.*?)\)""").find(it)?.groupValues?.get(1)?.removeSurrounding("'")?.trim('"', ' ')
         }
         val img = selectFirst("img")
         return fromStyle?.takeIf { it.startsWith("http") }
@@ -103,18 +103,17 @@ class MyCima : Source() {
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
         val doc = getDoc(anime.url) ?: throw Exception("تعذر تحميل صفحة MyCima")
         return anime.apply {
-            title = doc.selectFirst("div.Title--Content--Single-begin > h1")?.text()?.trim()
-                ?.ifBlank { null }
+            title = doc.selectFirst("div.Title--Content--Single-begin > h1")?.text()?.trim()?.takeIf { it.isNotBlank() }
                 ?: doc.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
                 ?: title
             description = doc.selectFirst("div.StoryMovieContent")?.text()?.trim()
                 ?: doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
             genre = doc.select("ul.Terms--Content--Single-begin li:has(span:contains(النوع)) p a")
                 .map { it.text().trim() }.filter { it.isNotBlank() }.joinToString(", ")
-                .ifBlank { null }
+                .takeIf { it.isNotBlank() }
             thumbnail_url = doc.selectFirst("wecima.separated--top")?.let { el ->
                 Regex("""url\((.*?)\)""").find(el.attr("style").ifBlank { el.attr("data-lazy-style") })
-                    ?.groupValues?.get(1)?.removeSurrounding("'").trim('"', ' ')
+                    ?.groupValues?.get(1)?.removeSurrounding("'")?.trim('"', ' ')
             }?.takeIf { it.startsWith("http") } ?: thumbnail_url
             status = SAnime.UNKNOWN
         }
