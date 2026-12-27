@@ -71,21 +71,28 @@ class Wecima : Source() {
         return nodes.mapNotNull { it.toAnime() }.distinctBy { it.url }
     }
 
+    private fun Document.hasNextPage(): Boolean =
+        select("a[href]").any { a ->
+            val label = a.text().trim()
+            val href = a.attr("abs:href")
+            label == "»" || label == "التالي" || href.contains("/page/") && href != location()
+        }
+
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val url = if (page > 1) "$baseUrl/page/$page/" else "$baseUrl/"
+        val url = if (page > 1) "$baseUrl/movies/recent/page/$page" else "$baseUrl/movies/recent"
         val doc = page(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
-        return AnimesPage(items, doc.selectFirst("a.next,a.next.page-numbers") != null)
+        return AnimesPage(items, doc.hasNextPage())
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
-        val url = if (page > 1) "$baseUrl/page/$page/?s=$q" else "$baseUrl/?s=$q"
+        val url = if (page > 1) "$baseUrl/?s=$q&paged=$page" else "$baseUrl/?s=$q"
         val doc = page(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
-        return AnimesPage(items, doc.selectFirst("a.next,a.next.page-numbers") != null)
+        return AnimesPage(items, doc.hasNextPage())
     }
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
