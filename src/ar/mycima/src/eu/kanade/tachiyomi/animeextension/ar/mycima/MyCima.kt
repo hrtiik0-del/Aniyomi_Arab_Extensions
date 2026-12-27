@@ -64,7 +64,9 @@ class MyCima : Source() {
     }
 
     private fun Element.toAnime(): SAnime? {
-        val link = selectFirst("div.Thumb--GridItem a[href]") ?: selectFirst("a[href]") ?: return null
+        val link: Element = select("div.Thumb--GridItem a[href]").firstOrNull()
+            ?: select("a[href]").firstOrNull()
+            ?: return null
         val href: String = link.attr("abs:href")
         if (href.isBlank()) return null
         val title = link.selectFirst("strong")?.ownText()?.trim()
@@ -112,7 +114,7 @@ class MyCima : Source() {
             genre = doc.select("ul.Terms--Content--Single-begin li:has(span:contains(النوع)) p a")
                 .map { it.text().trim() }.filter { it.isNotBlank() }.joinToString(", ")
                 .takeIf { it.isNotBlank() }
-            thumbnail_url = doc.selectFirst("wecima.separated--top")?.let { el ->
+            thumbnail_url = doc.select("wecima.separated--top").firstOrNull()?.let { el: Element ->
                 Regex("""url\((.*?)\)""").find(el.attr("style").ifBlank { el.attr("data-lazy-style") })
                     ?.groupValues?.get(1)?.removeSurrounding("'")?.trim('"', ' ')
             }?.takeIf { it.startsWith("http") } ?: thumbnail_url
@@ -125,7 +127,7 @@ class MyCima : Source() {
         val anchors = doc.select(
             "div.EpisodesList a[href], .Seasons--Episodes a[href*='/episode/'], a.episode[href]"
         )
-        val episodes = anchors.mapNotNull { a ->
+        val episodes = anchors.mapNotNull { a: Element ->
             val href: String = a.attr("abs:href")
             if (href.isBlank()) return@mapNotNull null
             val label = a.selectFirst(".episodetitle")?.text()?.trim()
