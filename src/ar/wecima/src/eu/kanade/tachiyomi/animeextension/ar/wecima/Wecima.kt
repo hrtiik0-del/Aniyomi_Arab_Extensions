@@ -63,7 +63,11 @@ class Wecima : Source() {
     private fun Document.cards(): List<SAnime> {
         val selectors = listOf("article", ".MovieList li", ".GridItem", ".Thumb--GridItem", ".PostItem", ".item")
         val cards = selectors.flatMap { select(it).toList() }
-        val nodes = if (cards.isNotEmpty()) cards else select("a[href*='/movie/'],a[href*='/series/'],a[href*='/anime/']")
+        // Wecima currently exposes catalog entries under /watch/ slugs.
+        // Keep the common card wrappers, but always include those public item links
+        // so a theme/layout change cannot leave the catalog empty.
+        val watchLinks = select("a[href*='/watch/'],a[href*='/movie/'],a[href*='/series/'],a[href*='/anime/']")
+        val nodes = cards + watchLinks
         return nodes.mapNotNull { it.toAnime() }.distinctBy { it.url }
     }
 
