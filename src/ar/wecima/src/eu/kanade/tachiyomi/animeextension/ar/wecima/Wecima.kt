@@ -47,28 +47,38 @@ class Wecima : Source() {
 
     private fun Element.toAnime(): SAnime? {
         val a = if (tagName() == "a") this else selectFirst("a[href]") ?: return null
-        val href = a.attr("abs:href")
-        if (!href.startsWith(baseUrl)) return null
-        val title = selectFirst("h2,h3,.Title,.title,.name")?.text()?.trim()
-            ?.takeIf { it.isNotBlank() } ?: a.attr("title").ifBlank { a.text().trim() }
-        if (title.isBlank()) return null
-        val img = selectFirst("img") ?: a.selectFirst("img")
+        val href = a.attr("abs:href").ifBlank { a.attr("href") }
+        val linkHost = href.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: return null
+        val siteHost = baseUrl.toHttpUrl().host.removePrefix("www.")
+        if (linkHost != siteHost || !href.contains("/watch/")) return null
+
+        val img = a.selectFirst("img") ?: selectFirst("img")
+        val title = sequenceOf(
+            a.attr("title"),
+            a.selectFirst("h2,h3,h4,.Title,.title,.name")?.text(),
+            img?.attr("alt"),
+            selectFirst("h2,h3,h4,.Title,.title,.name")?.text(),
+            a.text(),
+            parent()?.text(),
+            parent()?.parent()?.text(),
+        ).map { it?.trim().orEmpty() }.firstOrNull { it.isNotBlank() }
+            ?.replace(Regex("\\s+"), " ") ?: return null
+
         return SAnime.create().apply {
             url = href
             this.title = title
-            thumbnail_url = img?.attr("abs:data-src")?.ifBlank { img.attr("abs:src") }
+            thumbnail_url = img?.let {
+                it.attr("abs:data-src").ifBlank { it.attr("abs:src") }.ifBlank { it.attr("abs:srcset").substringBefore(" ") }
+            }
         }
     }
 
     private fun Document.cards(): List<SAnime> {
-        val selectors = listOf("article", ".MovieList li", ".GridItem", ".Thumb--GridItem", ".PostItem", ".item")
-        val cards = selectors.flatMap { select(it).toList() }
-        // Wecima currently exposes catalog entries under /watch/ slugs.
-        // Keep the common card wrappers, but always include those public item links
-        // so a theme/layout change cannot leave the catalog empty.
-        val watchLinks = select("a[href*='/watch/'],a[href*='/movie/'],a[href*='/series/'],a[href*='/anime/']")
-        val nodes = cards + watchLinks
-        return nodes.mapNotNull { it.toAnime() }.distinctBy { it.url }
+        // Wecima item pages use /watch/{slug}; collect every public item link,
+        // then inspect its card/parent for a title and poster.
+        return select("a[href*='/watch/']")
+            .mapNotNull { it.toAnime() }
+            .distinctBy { it.url }
     }
 
     private fun Document.hasNextPage(): Boolean =
