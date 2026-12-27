@@ -64,7 +64,7 @@ class Wecima : Source() {
         }.orEmpty()
         val slugTitle = parsed.pathSegments.lastOrNull().orEmpty()
             .substringBeforeLast(".").replace(Regex("[-_]+"), " ")
-            .replace(Regex("\\s+"), " ").trim()
+            .replace(Regex("\\s+"), " ").trim().orEmpty()
         val title = sequenceOf(
             a.attr("title"),
             a.attr("aria-label"),
