@@ -48,36 +48,51 @@ class Wecima : Source() {
     private fun Element.toAnime(): SAnime? {
         val a = if (tagName() == "a") this else selectFirst("a[href]") ?: return null
         val href = a.attr("abs:href").ifBlank { a.attr("href") }
-        val linkHost = href.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: return null
+        val parsed = href.toHttpUrlOrNull() ?: return null
         val siteHost = baseUrl.toHttpUrl().host.removePrefix("www.")
-        if (linkHost != siteHost || !href.contains("/watch/")) return null
+        val linkHost = parsed.host.removePrefix("www.")
+        val path = parsed.encodedPath.lowercase()
+        if (linkHost != siteHost || !listOf("/watch/", "/movie/", "/series/", "/anime/").any { path.contains(it) }) return null
 
-        val img = a.selectFirst("img") ?: selectFirst("img")
+        val card = a.parent()?.parent() ?: a.parent() ?: a
+        val img = a.selectFirst("img") ?: card.selectFirst("img")
+        val image = img?.let {
+            sequenceOf("data-src", "data-lazy-src", "data-original", "src", "srcset")
+                .map { attr -> it.attr("abs:$attr").ifBlank { it.attr(attr) } }
+                .firstOrNull { value -> value.isNotBlank() }
+                ?.substringBefore(",")?.substringBefore(" ")?.trim()
+        }.orEmpty()
+        val slugTitle = parsed.pathSegments.lastOrNull().orEmpty()
+            .substringBeforeLast(".").replace(Regex("[-_]+"), " ")
+            .replace(Regex("\\s+"), " ").trim()
         val title = sequenceOf(
             a.attr("title"),
-            a.selectFirst("h2,h3,h4,.Title,.title,.name")?.text(),
+            a.attr("aria-label"),
+            a.attr("data-title"),
+            a.selectFirst("h1,h2,h3,h4,.Title,.title,.name")?.text(),
             img?.attr("alt"),
-            selectFirst("h2,h3,h4,.Title,.title,.name")?.text(),
+            card.selectFirst("h1,h2,h3,h4,.Title,.title,.name")?.text(),
             a.text(),
-            parent()?.text(),
-            parent()?.parent()?.text(),
-        ).map { it?.trim().orEmpty() }.firstOrNull { it.isNotBlank() }
-            ?.replace(Regex("\\s+"), " ") ?: return null
+            card.text(),
+            slugTitle,
+        ).map { it.trim().replace(Regex("\\s+"), " ") }
+            .firstOrNull { it.isNotBlank() } ?: return null
 
         return SAnime.create().apply {
             url = href
             this.title = title
-            thumbnail_url = img?.let {
-                it.attr("abs:data-src").ifBlank { it.attr("abs:src") }.ifBlank { it.attr("abs:srcset").substringBefore(" ") }
-            }
+            thumbnail_url = image
         }
     }
 
     private fun Document.cards(): List<SAnime> {
-        // Wecima item pages use /watch/{slug}; collect every public item link,
-        // then inspect its card/parent for a title and poster.
-        return select("a[href*='/watch/']")
-            .mapNotNull { it.toAnime() }
+        // Parse Wecima's current /watch/ links and retain a slug-derived title
+        // when a card's visible text or lazy-loaded image metadata is absent.
+        return select("a[href]")
+            .mapNotNull { a ->
+                val path = a.attr("abs:href").toHttpUrlOrNull()?.encodedPath?.lowercase().orEmpty()
+                if (listOf("/watch/", "/movie/", "/series/", "/anime/").any { path.contains(it) }) a.toAnime() else null
+            }
             .distinctBy { it.url }
     }
 
