@@ -50,7 +50,7 @@ class AnimeSlayer : Source() {
         "User-Agent",
         ua,
         "Accept",
-        "application/*+json",
+        "application/json, text/plain, */*",
     )
 
     // =============================== Json ================================
@@ -268,10 +268,32 @@ class AnimeSlayer : Source() {
         }
 
     private fun parseResolverLinks(body: String): List<String> {
-        val parsed = kotlinx.serialization.json.Json.parseToJsonElement(body)
-        return (parsed as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            ?.filter { it.startsWith("http://") || it.startsWith("https://") }
-            .orEmpty()
+        if (body.isBlank()) return emptyList()
+        val parsed = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(body) }.getOrNull()
+        val values = when (parsed) {
+            is JsonArray -> parsed.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            is JsonObject -> {
+                val keys = listOf("data", "links", "urls", "servers", "result")
+                keys.firstNotNullOfOrNull { key ->
+                    when (val value = parsed[key]) {
+                        is JsonArray -> value.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        is JsonObject -> value.values.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        else -> null
+                    }
+                }.orEmpty()
+            }
+            else -> emptyList()
+        }
+        val normalized = values.map { it.replace("\\\\/", "/").trim() }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
+        if (normalized.isNotEmpty()) return normalized.distinct()
+
+        // Some resolver mirrors return a plain-text/HTML response containing URLs.
+        return Regex("""https?://[^\s"'<>\\]+""", RegexOption.IGNORE_CASE)
+            .findAll(body.replace("\\\\/", "/").replace("&amp;", "&"))
+            .map { it.value.trimEnd(')', ']', '}', ',', ';') }
+            .distinct()
+            .toList()
     }
 
     private fun resolveFwTargets(episode: JsonObject): List<Triple<String, String, Boolean>> {
@@ -329,9 +351,12 @@ class AnimeSlayer : Source() {
             // A number of AnimeSlayer mirrors return an HTML player page, not JSON.
             val iframeUrls = Regex("""(?i)<iframe[^>]+src=["']([^"']+)["']""")
                 .findAll(body)
-                .map { it.groupValues[1] }
-                .filter { it.startsWith("http://") || it.startsWith("https://") }
-                .take(3)
+                .mapNotNull { match ->
+                    val raw = match.groupValues[1].replace("&amp;", "&").trim()
+                    runCatching { pageUrl.toHttpUrl().resolve(raw)?.toString() }.getOrNull()
+                }
+                .distinct()
+                .take(5)
             for (iframe in iframeUrls) {
                 try {
                     val iframeBody = client.get(
@@ -339,6 +364,23 @@ class AnimeSlayer : Source() {
                         Headers.headersOf("User-Agent", browserUa, "Referer", pageUrl),
                     ).use { it.body.string() }
                     candidates += extractEmbeddedMedia(iframeBody)
+                    // Some providers wrap the actual player in one more iframe.
+                    val nested = Regex("""(?i)<iframe[^>]+src=["']([^"']+)["']""")
+                        .findAll(iframeBody)
+                        .mapNotNull { match ->
+                            runCatching {
+                                iframe.toHttpUrl().resolve(match.groupValues[1].replace("&amp;", "&"))?.toString()
+                            }.getOrNull()
+                        }
+                        .distinct()
+                        .take(2)
+                    for (nestedUrl in nested) {
+                        val nestedBody = client.get(
+                            nestedUrl.toHttpUrl(),
+                            Headers.headersOf("User-Agent", browserUa, "Referer", iframe),
+                        ).use { it.body.string() }
+                        candidates += extractEmbeddedMedia(nestedBody)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
