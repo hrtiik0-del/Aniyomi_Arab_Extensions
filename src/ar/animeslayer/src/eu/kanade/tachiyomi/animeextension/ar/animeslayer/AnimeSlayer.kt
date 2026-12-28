@@ -167,11 +167,20 @@ class AnimeSlayer : Source() {
         val epList = j.obj("episodes")?.arr("data") ?: emptyList()
         return epList.mapIndexedNotNull { index, e ->
             val epNum = e.int("episode_number") ?: (index + 1)
-            val fwParam = resolveFwParam(e) ?: return@mapIndexedNotNull null
+            val targets = resolveFwTargets(e)
+            if (targets.isEmpty()) return@mapIndexedNotNull null
 
             SEpisode.create().apply {
-                // The official resolver accepts the episode token, not the raw server list.
-                url = fwParam
+                // Keep every server token; selecting only the first entry can discard the working backup.
+                url = kotlinx.serialization.json.buildJsonArray {
+                    targets.forEach { target ->
+                        add(kotlinx.serialization.json.buildJsonObject {
+                            put("token", JsonPrimitive(target.first))
+                            put("name", JsonPrimitive(target.second))
+                            put("backup", JsonPrimitive(target.third))
+                        })
+                    }
+                }.toString()
                 name = e.str("episode_name") ?: "الحلقة $epNum"
                 episode_number = epNum.toFloat()
             }
@@ -181,41 +190,62 @@ class AnimeSlayer : Source() {
     // =============================== Videos ===============================
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val token = episode.url.trim()
-        if (token.isBlank()) return emptyList()
-        val encoded = encode(token)
-        val resolverUrls = listOf(
-            "$baseUrl/la/public/api/f?n=$encoded",
-            "https://a-reslayer.com/la/public/api/f?n=$encoded",
-        )
-        for (resolverUrl in resolverUrls) {
-            val links = try {
-                client.get(resolverUrl.toHttpUrl(), apiHeaders).use { response ->
-                    parseResolverLinks(response.body.string())
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                emptyList()
-            }
-            if (links.isNotEmpty()) return links.toHosters()
-        }
+        val raw = episode.url.trim()
+        if (raw.isBlank()) return emptyList()
 
-        // Match the provider's secondary POST resolver when both GET endpoints return no links.
-        val postLinks = try {
-            val form = FormBody.Builder()
-                .add("n", token)
-                .add("inf", "")
-                .build()
-            client.post("$baseUrl/la/public/api/fw", apiHeaders, form).use { response ->
-                parseResolverLinks(response.body.string())
+        // New episode URLs contain every candidate; keep compatibility with old saved episodes.
+        val targets = runCatching {
+            (kotlinx.serialization.json.Json.parseToJsonElement(raw) as? JsonArray)
+                ?.mapNotNull { item ->
+                    val obj = item as? JsonObject ?: return@mapNotNull null
+                    val token = obj.str("token") ?: return@mapNotNull null
+                    Triple(token, obj.str("name") ?: "AnimeSlayer",
+                        obj.str("backup")?.equals("true", ignoreCase = true) == true)
+                }
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: listOf(Triple(raw, "AnimeSlayer", false))
+
+        val result = mutableListOf<Hoster>()
+        for ((token, serverName, isBackup) in targets.sortedByDescending { it.third }) {
+            val encoded = encode(token)
+            val resolverUrls = listOf(
+                "$baseUrl/la/public/api/f?n=$encoded",
+                "https://a-reslayer.com/la/public/api/f?n=$encoded",
+            )
+            var links = emptyList<String>()
+            for (resolverUrl in resolverUrls) {
+                links = try {
+                    client.get(resolverUrl.toHttpUrl(), apiHeaders).use { response ->
+                        parseResolverLinks(response.body.string())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (links.isNotEmpty()) break
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            emptyList()
+
+            if (links.isEmpty()) {
+                links = try {
+                    val form = FormBody.Builder().add("n", token).add("inf", "").build()
+                    client.post("$baseUrl/la/public/api/fw", apiHeaders, form).use { response ->
+                        parseResolverLinks(response.body.string())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+
+            val label = when {
+                isBackup -> "السيرفر الاحتياطي"
+                serverName != "AnimeSlayer" -> serverName
+                else -> "سيرفر ${result.size + 1}"
+            }
+            links.distinct().forEach { link -> result += Hoster(hosterUrl = link, hosterName = label) }
         }
-        return postLinks.toHosters()
+        return result.distinctBy { it.hosterUrl }
     }
 
     private fun List<String>.toHosters(): List<Hoster> =
@@ -230,21 +260,20 @@ class AnimeSlayer : Source() {
             .orEmpty()
     }
 
-    private fun resolveFwParam(episode: JsonObject): String? {
-        val urls = episode.arr("episode_urls")
-        var cdnFallback: String? = null
-        for (server in urls) {
-            val link = server.str("episode_url")?.replace("\\/", "/") ?: continue
-            Regex("[?&]n=([^&]+)").find(link)?.groupValues?.get(1)?.let {
-                return decodeQueryValue(it).replace("\\/", "/")
-            }
-            if (cdnFallback == null) {
-                val slug = Regex("[?&]f=([^&]+)").find(link)?.groupValues?.get(1)?.let(::decodeQueryValue)
-                val ep = Regex("[?&]e=([^&]+)").find(link)?.groupValues?.get(1)?.let(::decodeQueryValue)
-                if (slug != null && ep != null) cdnFallback = "$slug\\$ep"
-            }
-        }
-        return cdnFallback
+    private fun resolveFwTargets(episode: JsonObject): List<Triple<String, String, Boolean>> {
+        return episode.arr("episode_urls").mapNotNull { server ->
+            val link = server.str("episode_url")?.replace("\\/", "/") ?: return@mapNotNull null
+            val token = Regex("[?&]n=([^&]+)").find(link)?.groupValues?.get(1)
+                ?.let(::decodeQueryValue)?.replace("\\/", "/")
+                ?: run {
+                    val slug = Regex("[?&]f=([^&]+)").find(link)?.groupValues?.get(1)?.let(::decodeQueryValue)
+                    val ep = Regex("[?&]e=([^&]+)").find(link)?.groupValues?.get(1)?.let(::decodeQueryValue)
+                    if (slug != null && ep != null) "$slug\\$ep" else null
+                } ?: return@mapNotNull null
+            val name = server.str("server_name", "server", "name") ?: "AnimeSlayer"
+            val backup = server.str("isBackup", "is_backup")?.equals("true", ignoreCase = true) == true
+            Triple(token, name, backup)
+        }.distinctBy { it.first }.sortedByDescending { it.third }
     }
 
     private fun decodeQueryValue(value: String): String =
