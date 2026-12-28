@@ -36,7 +36,7 @@ class Anime4Up : Source() {
 
     private val ua = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
     private val requestHeaders = Headers.headersOf("User-Agent", ua, "Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
-        private val streamRegex = Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+    private val streamRegex = Regex("""https?://[^\\s\"'<>\\\\]+?(?:\\.(?:m3u8|mp4)\\b|\\bmaster\\.txt\\b)[^\\s\"'<>\\\\]*""", RegexOption.IGNORE_CASE)
 
     private fun absolute(raw: String, from: String = baseUrl): String = runCatching {
         val value = raw.trim().replace("&amp;", "&")
