@@ -125,12 +125,19 @@ class Cee : Source() {
 
         val zeroPage = (page - 1).coerceAtLeast(0)
         val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-        val items = apiArr(
-            "AdvancedSearch?level=0&videoTitle=${encode(q)}" +
-                "&staffTitle=${encode(q)}&year=1900,$year" +
-                "&page=$zeroPage&type=all&itemsPerPage=30",
-        ).mapNotNull { it.toSAnime() }
-        return AnimesPage(items, items.size >= 30)
+        val suffix = "level=0&videoTitle=${encode(q)}" +
+            "&staffTitle=${encode(q)}&year=1900,$year" +
+            "&page=$zeroPage&type=all&itemsPerPage=30"
+
+        // Search the movie and series catalogs separately, matching the
+        // videoKind split used by the browse endpoint.
+        val movies = apiArr("AdvancedSearch?$suffix&videoKind=1")
+        val series = apiArr("AdvancedSearch?$suffix&videoKind=2")
+        val items = (movies + series)
+            .distinctBy { it.str("nb") }
+            .mapNotNull { it.toSAnime() }
+
+        return AnimesPage(items, movies.size >= 30 || series.size >= 30)
     }
 
     private suspend fun browse(path: String): AnimesPage {
