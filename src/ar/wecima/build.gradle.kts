@@ -6,7 +6,7 @@ plugins {
 
 extension {
     name = "Wecima"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.SAFE
 }
 
