@@ -425,14 +425,14 @@ class AnimeSlayer : Source() {
             ).use { it.body.string() }
 
             val norobot = Regex(
-                """document\\.getElementById\\(['"]norobotlink['"]\\)\\.innerHTML\\s*=\\s*(.*?);""",
+                """document\.getElementById\(['"]norobotlink['"]\)\.innerHTML\s*=\s*(.*?);""",
                 RegexOption.DOT_MATCHES_ALL,
             ).find(page)?.groupValues?.get(1) ?: return null
             val token = Regex("""token=([^&'"]+)""").find(norobot)?.groupValues?.get(1) ?: return null
             val hidden = Regex("""<div id=["']ideoooolink["'][^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
                 .find(page)?.groupValues?.get(1) ?: return null
 
-            val path = "/" + hidden.replace("\\\\/", "/").substringAfter(host, "").trimStart('/')
+            val path = "/" + hidden.replace("\\/", "/").substringAfter(host, "").trimStart('/')
             if (path == "/") return null
             val mediaUrl = "https://$host$path&token=$token&dl=1"
             Video(
