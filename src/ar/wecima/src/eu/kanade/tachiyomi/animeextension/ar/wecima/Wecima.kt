@@ -25,7 +25,7 @@ class Wecima : Source() {
     override val baseUrl = "https://wecima.tips"
     override val supportsLatest = true
 
-    private val ua = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+    private val ua = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private fun headers(ref: String? = null) = Headers.Builder()
         .add("User-Agent", ua)
@@ -34,17 +34,31 @@ class Wecima : Source() {
         .apply { ref?.let { add("Referer", it) } }
         .build()
 
-    private suspend fun body(url: String, ref: String? = null): Pair<String, String>? = try {
-        val response = client.get(url.toHttpUrl(), headers(ref), ensureSuccess = false)
-        if (response.isSuccessful) response.body.string() to response.request.url.toString() else null
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Throwable) {
-        null
+    private suspend fun body(url: String, ref: String? = null): Pair<String, String> {
+        try {
+            val response = client.get(
+                url.toHttpUrl(),
+                headers(ref ?: "$baseUrl/"),
+                ensureSuccess = false,
+            )
+            if (!response.isSuccessful) {
+                throw Exception("Wecima: HTTP " + response.code)
+            }
+            val html = response.body.string()
+            if (html.isBlank()) throw Exception("Wecima: استلمت صفحة فارغة من الموقع")
+            return html to response.request.url.toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e.message?.startsWith("Wecima:") == true) throw e
+            throw Exception("Wecima: تعذر جلب الصفحة (" + (e.message ?: "خطأ اتصال") + ")", e)
+        }
     }
 
-    private suspend fun page(url: String, ref: String? = null): Document? =
-        body(url, ref)?.let { Jsoup.parse(it.first, it.second) }
+    private suspend fun page(url: String, ref: String? = null): Document {
+        val data = body(url, ref)
+        return Jsoup.parse(data.first, data.second)
+    }
 
     private fun Element.toAnime(): SAnime? {
         val a = if (tagName() == "a") this else selectFirst("a[href]") ?: return null
@@ -110,7 +124,7 @@ class Wecima : Source() {
         }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        // The live Wecima catalog uses /movies/top for its popular listing.
+        // Verified current Wecima trending catalog route: /trends.
         val url = if (page > 1) "$baseUrl/trends/page/$page" else "$baseUrl/trends"
         val doc = page(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
@@ -118,8 +132,8 @@ class Wecima : Source() {
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        // The live Wecima latest catalog is /movies/all.
-        val url = if (page > 1) "$baseUrl/movies/all/page/$page" else "$baseUrl/movies/all"
+        // Verified current Wecima latest catalog route: /movies.
+        val url = if (page > 1) "$baseUrl/movies/page/$page" else "$baseUrl/movies"
         val doc = page(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
         return AnimesPage(items, doc.hasNextPage())
