@@ -91,7 +91,6 @@ class Cee : Source() {
     private fun JsonObject.toSAnime(): SAnime? {
         val nb = str("nb") ?: return null
         val title = str("en_title") ?: str("ar_title") ?: return null
-        val isSeries = str("kind")?.toIntOrNull() == 2
         return SAnime.create().apply {
             url = nb
             this.title = title
@@ -103,7 +102,17 @@ class Cee : Source() {
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val zeroPage = (page - 1).coerceAtLeast(0)
-        return browse("video/V/2?videoKind=1&itemsPerPage=30&pageNumber=$zeroPage&sortParam=desc")
+        val suffix = "itemsPerPage=30&pageNumber=$zeroPage&sortParam=desc"
+
+        // Cee separates movies (kind=1) and series (kind=2) in the listing API.
+        // Fetch both categories so the source catalog includes TV series as well.
+        val movies = apiArr("video/V/2?videoKind=1&$suffix")
+        val series = apiArr("video/V/2?videoKind=2&$suffix")
+        val items = (movies + series)
+            .distinctBy { it.str("nb") }
+            .mapNotNull { it.toSAnime() }
+
+        return AnimesPage(items, movies.size >= 30 || series.size >= 30)
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = browse("newlyVideosItems/level/0/offset/12/page/$page")
