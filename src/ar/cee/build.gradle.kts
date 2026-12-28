@@ -6,6 +6,6 @@ plugins {
 
 extension {
     name = "Cee"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.SAFE
 }
