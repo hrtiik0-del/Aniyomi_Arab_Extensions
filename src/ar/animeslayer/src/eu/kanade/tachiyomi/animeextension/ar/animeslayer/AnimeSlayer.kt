@@ -229,7 +229,6 @@ class AnimeSlayer : Source() {
             ?.filter { it.startsWith("http://") || it.startsWith("https://") }
             .orEmpty()
     }
-    }
 
     private fun resolveFwParam(episode: JsonObject): String? {
         val urls = episode.arr("episode_urls")
@@ -237,7 +236,7 @@ class AnimeSlayer : Source() {
         for (server in urls) {
             val link = server.str("episode_url")?.replace("\\/", "/") ?: continue
             Regex("[?&]n=([^&]+)").find(link)?.groupValues?.get(1)?.let {
-                return decodeQueryValue(it).replace("\\\\/", "/")
+                return decodeQueryValue(it).replace("\\/", "/")
             }
             if (cdnFallback == null) {
                 val slug = Regex("[?&]f=([^&]+)").find(link)?.groupValues?.get(1)?.let(::decodeQueryValue)
