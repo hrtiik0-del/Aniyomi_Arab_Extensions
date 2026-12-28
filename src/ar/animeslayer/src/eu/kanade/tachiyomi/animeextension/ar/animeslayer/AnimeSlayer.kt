@@ -166,19 +166,11 @@ class AnimeSlayer : Source() {
         val epList = j.obj("episodes")?.arr("data") ?: emptyList()
         return epList.mapIndexedNotNull { index, e ->
             val epNum = e.int("episode_number") ?: (index + 1)
-            val servers = e.arr("episode_urls").mapNotNull { server ->
-                val serverUrl = server.str("episode_url") ?: return@mapNotNull null
-                val serverName = server.str("episode_server_name", "server_name", "name") ?: "سيرفر"
-                kotlinx.serialization.json.buildJsonObject {
-                    put("name", JsonPrimitive(serverName))
-                    put("url", JsonPrimitive(serverUrl))
-                }
-            }
-            if (servers.isEmpty()) return@mapIndexedNotNull null
+            val fwParam = resolveFwParam(e) ?: return@mapIndexedNotNull null
 
             SEpisode.create().apply {
-                // Keep every server attached to its episode; getHosterList exposes them separately.
-                url = JsonArray(servers).toString()
+                // The official resolver accepts the episode token, not the raw server list.
+                url = fwParam
                 name = e.str("episode_name") ?: "الحلقة $epNum"
                 episode_number = epNum.toFloat()
             }
@@ -188,18 +180,47 @@ class AnimeSlayer : Source() {
     // =============================== Videos ===============================
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        return try {
-            val servers = kotlinx.serialization.json.Json.parseToJsonElement(episode.url) as? JsonArray
-                ?: return emptyList()
-            servers.mapNotNull { item ->
-                val server = item as? JsonObject ?: return@mapNotNull null
-                val url = server.str("url") ?: return@mapNotNull null
-                val name = server.str("name") ?: "سيرفر"
-                Hoster(hosterUrl = url, hosterName = name)
-            }.distinctBy { it.hosterUrl }
-        } catch (_: Throwable) {
-            emptyList()
+        val token = episode.url.trim()
+        if (token.isBlank()) return emptyList()
+        val encoded = encode(token)
+        val resolverUrls = listOf(
+            "$baseUrl/la/public/api/f?n=$encoded",
+            "https://a-reslayer.com/la/public/api/f?n=$encoded",
+        )
+        for (resolverUrl in resolverUrls) {
+            val links = try {
+                val response = client.get(resolverUrl.toHttpUrl(), apiHeaders)
+                val parsed = kotlinx.serialization.json.Json.parseToJsonElement(response.body.string())
+                (parsed as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    ?.filter { it.startsWith("http://") || it.startsWith("https://") }
+                    .orEmpty()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (links.isNotEmpty()) {
+                return links.distinct().mapIndexed { index, url ->
+                    Hoster(hosterUrl = url, hosterName = "سيرفر ${index + 1}")
+                }
+            }
         }
+        return emptyList()
+    }
+
+    private fun resolveFwParam(episode: JsonObject): String? {
+        val urls = episode.arr("episode_urls")
+        var cdnFallback: String? = null
+        for (server in urls) {
+            val link = server.str("episode_url")?.replace("\\/", "/") ?: continue
+            Regex("[?&]n=([^&]+)").find(link)?.groupValues?.get(1)?.let { return it }
+            if (cdnFallback == null) {
+                val slug = Regex("[?&]f=([^&]+)").find(link)?.groupValues?.get(1)
+                val ep = Regex("[?&]e=([^&]+)").find(link)?.groupValues?.get(1)
+                if (slug != null && ep != null) cdnFallback = "$slug\\$ep"
+            }
+        }
+        return cdnFallback
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
