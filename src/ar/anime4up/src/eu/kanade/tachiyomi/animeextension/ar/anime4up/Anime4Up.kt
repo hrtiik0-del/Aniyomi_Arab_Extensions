@@ -225,7 +225,7 @@ class Anime4Up : Source() {
             "[data-link], [data-url], [data-href], [data-embed], [data-src], " +
                 "a[href], iframe[src], iframe[data-src], button[onclick], [onclick]",
         )
-        val urlPattern = Regex("""https?://[^\\s"'<>]+""", RegexOption.IGNORE_CASE)
+        val urlPattern = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
         val candidates = linkedMapOf<String, Pair<Element, String>>()
 
         for (element in serverElements) {
