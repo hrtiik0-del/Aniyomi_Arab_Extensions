@@ -75,7 +75,7 @@ class Wecima : Source() {
             a.text(),
             card.text(),
             slugTitle,
-        ).map { it.trim().replace(Regex("\\s+"), " ") }
+        ).map { it?.trim()?.replace(Regex("\\s+"), " ").orEmpty() }
             .firstOrNull { it.isNotBlank() } ?: return null
 
         return SAnime.create().apply {
