@@ -185,25 +185,38 @@ class Wecima : Source() {
     }
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val doc = page(episode.url) ?: return emptyList()
-        return doc.select("a[href],iframe[src],[data-url],[data-link],[data-embed]").mapNotNull { el ->
-            val raw = when {
-                el.hasAttr("href") -> el.attr("abs:href")
-                el.hasAttr("src") -> el.attr("abs:src")
-                el.hasAttr("data-url") -> el.attr("abs:data-url")
-                el.hasAttr("data-link") -> el.attr("abs:data-link")
-                else -> el.attr("abs:data-embed")
-            }.trim()
-            if (!raw.startsWith("http") || raw.startsWith(baseUrl)) return@mapNotNull null
-            val label = el.text().trim().ifBlank { el.attr("title").ifBlank { "سيرفر تشغيل" } }
-            Hoster(hosterUrl = raw, hosterName = label.take(80))
-        }.distinctBy { it.hosterUrl }
+        val doc = page(episode.url)
+        val hosters = doc.select("iframe[src],[data-url],[data-link],[data-embed],a[href]")
+            .mapNotNull { el ->
+                val raw = when {
+                    el.hasAttr("src") -> el.attr("abs:src")
+                    el.hasAttr("data-url") -> el.attr("abs:data-url")
+                    el.hasAttr("data-link") -> el.attr("abs:data-link")
+                    el.hasAttr("data-embed") -> el.attr("abs:data-embed")
+                    else -> el.attr("abs:href")
+                }.trim()
+                val parsed = raw.toHttpUrlOrNull() ?: return@mapNotNull null
+                if (parsed.scheme !in listOf("http", "https")) return@mapNotNull null
+                // Keep player URLs from the same site too; some Wecima pages
+                // expose the actual player through an internal watch route.
+                val label = el.text().trim().ifBlank {
+                    el.attr("title").ifBlank { "سيرفر تشغيل" }
+                }
+                Hoster(hosterUrl = parsed.toString(), hosterName = label.take(80))
+            }
+            .distinctBy { it.hosterUrl }
+
+        // Some titles expose the player only after opening the episode page.
+        // Returning that page lets getVideoList inspect its public HTML embeds.
+        return hosters.ifEmpty {
+            listOf(Hoster(hosterUrl = episode.url, hosterName = "Wecima"))
+        }
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val url = hoster.hosterUrl
         val parsed = url.toHttpUrlOrNull() ?: return emptyList()
-        val data = body(url, "$baseUrl/") ?: return emptyList()
+        val data = body(url, "$baseUrl/")
         val doc = Jsoup.parse(data.first, data.second)
         val streams = linkedSetOf<String>()
         doc.select("video[src],source[src],a[href]").forEach { el ->
@@ -216,7 +229,7 @@ class Wecima : Source() {
             doc.select("iframe[src]").map { it.attr("abs:src") }
                 .filter { it.startsWith("http") && it.toHttpUrlOrNull()?.host != parsed.host }
                 .distinct().take(4).forEach { iframe ->
-                    val embedded = body(iframe, url) ?: return@forEach
+                    val embedded = try { body(iframe, url) } catch (_: Exception) { return@forEach }
                     Jsoup.parse(embedded.first, embedded.second).select("video[src],source[src]").forEach { el ->
                         val stream = el.attr("abs:src")
                         if (stream.contains(".m3u8", true) || stream.contains(".mp4", true)) streams.add(stream)
