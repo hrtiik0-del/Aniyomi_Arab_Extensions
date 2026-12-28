@@ -166,12 +166,19 @@ class AnimeSlayer : Source() {
         val epList = j.obj("episodes")?.arr("data") ?: emptyList()
         return epList.mapIndexedNotNull { index, e ->
             val epNum = e.int("episode_number") ?: (index + 1)
-            val urls = e.arr("episode_urls")
-            val muilt = urls.firstOrNull { it.str("episode_server_name") == "muilt" }?.str("episode_url")
-                ?: return@mapIndexedNotNull null
+            val servers = e.arr("episode_urls").mapNotNull { server ->
+                val serverUrl = server.str("episode_url") ?: return@mapNotNull null
+                val serverName = server.str("episode_server_name", "server_name", "name") ?: "سيرفر"
+                kotlinx.serialization.json.buildJsonObject {
+                    put("name", JsonPrimitive(serverName))
+                    put("url", JsonPrimitive(serverUrl))
+                }
+            }
+            if (servers.isEmpty()) return@mapIndexedNotNull null
 
             SEpisode.create().apply {
-                url = muilt
+                // Keep every server attached to its episode; getHosterList exposes them separately.
+                url = JsonArray(servers).toString()
                 name = e.str("episode_name") ?: "الحلقة $epNum"
                 episode_number = epNum.toFloat()
             }
@@ -180,16 +187,35 @@ class AnimeSlayer : Source() {
 
     // =============================== Videos ===============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(
-        Hoster(hosterUrl = episode.url, hosterName = "AnimeSlayer"),
-    )
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+        return try {
+            val servers = kotlinx.serialization.json.Json.parseToJsonElement(episode.url) as? JsonArray
+                ?: return emptyList()
+            servers.mapNotNull { item ->
+                val server = item as? JsonObject ?: return@mapNotNull null
+                val url = server.str("url") ?: return@mapNotNull null
+                val name = server.str("name") ?: "سيرفر"
+                Hoster(hosterUrl = url, hosterName = name)
+            }.distinctBy { it.hosterUrl }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val f2Url = hoster.hosterUrl
         val urls = try {
-            val r = client.get(f2Url.toHttpUrl(), Headers.headersOf("User-Agent", ua))
-            val parsed = kotlinx.serialization.json.Json.parseToJsonElement(r.body.string())
-            (parsed as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+            if (f2Url.substringBefore("?").substringBefore("#").matches(Regex("(?i).*\\.(mp4|m3u8)$"))) {
+                listOf(f2Url)
+            } else {
+                val r = client.get(f2Url.toHttpUrl(), Headers.headersOf("User-Agent", ua))
+                val parsed = kotlinx.serialization.json.Json.parseToJsonElement(r.body.string())
+                when (parsed) {
+                    is JsonArray -> parsed.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    is JsonPrimitive -> parsed.contentOrNull?.let(::listOf) ?: emptyList()
+                    else -> emptyList()
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
