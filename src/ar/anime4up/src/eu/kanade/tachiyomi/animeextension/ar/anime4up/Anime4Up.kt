@@ -1,0 +1,186 @@
+package eu.kanade.tachiyomi.animeextension.ar.anime4up
+
+import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Video
+import extensions.utils.Source
+import kotlinx.coroutines.CancellationException
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import java.net.URLEncoder
+
+class Anime4Up : Source() {
+    override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
+    override val name = "Anime4Up"
+    override val lang = "ar"
+    override val baseUrl = "https://animee4up.com"
+    override val supportsLatest = true
+
+    private val ua = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+    private val headers = Headers.headersOf("User-Agent", ua, "Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+    private val streamRegex = Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
+
+    private fun absolute(raw: String, from: String = baseUrl): String = runCatching {
+        val value = raw.trim().replace("&amp;", "&")
+        when {
+            value.startsWith("//") -> "https:$value"
+            value.startsWith("http://") || value.startsWith("https://") -> value
+            else -> from.toHttpUrl().resolve(value)?.toString().orEmpty()
+        }
+    }.getOrDefault("")
+
+    private suspend fun document(url: String, referer: String? = null): Document? = try {
+        val h = headers.newBuilder().apply { referer?.let { set("Referer", it) } }.build()
+        client.get(url.toHttpUrl(), h, ensureSuccess = false).use { response ->
+            if (!response.isSuccessful) null else Jsoup.parse(response.body.string(), url)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun Element.toAnime(): SAnime? {
+        val href = attr("abs:href").ifBlank { return null }
+        if (!href.startsWith(baseUrl) || !Regex("/anime/[^/]+/?").containsMatchIn(href)) return null
+        val image = selectFirst("img")?.let {
+            it.attr("abs:data-src").ifBlank { it.attr("abs:data-lazy-src") }.ifBlank { it.attr("abs:src") }
+        }.orEmpty()
+        val title = selectFirst("h2,h3,h4,.title,.anime-title")?.text()?.trim().orEmpty()
+            .ifBlank { selectFirst("img")?.attr("alt").orEmpty().trim() }
+            .ifBlank { attr("title").trim() }
+        if (title.isBlank()) return null
+        return SAnime.create().apply {
+            url = href.substringBefore("#")
+            this.title = title.replace(Regex("""\s+"""), " ")
+            thumbnail_url = image.takeIf { it.startsWith("http") }
+        }
+    }
+
+    private fun Document.animeCards(): List<SAnime> =
+        select("a[href*='/anime/']").mapNotNull { it.toAnime() }.distinctBy { it.url }
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage {
+        val url = if (page == 1) baseUrl else "$baseUrl/anime/page/$page/"
+        val doc = document(url) ?: return AnimesPage(emptyList(), false)
+        val items = doc.animeCards()
+        val next = doc.selectFirst("a[rel=next],.next.page-numbers,a.next") != null
+        return AnimesPage(items, next && items.isNotEmpty())
+    }
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+        val url = if (page == 1) baseUrl else "$baseUrl/page/$page/"
+        val doc = document(url) ?: return AnimesPage(emptyList(), false)
+        val items = doc.select("a[href*='/anime/']").mapNotNull { it.toAnime() }.distinctBy { it.url }
+        val next = doc.selectFirst("a[rel=next],.next.page-numbers,a.next") != null
+        return AnimesPage(items, next && items.isNotEmpty())
+    }
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val q = URLEncoder.encode(query.trim(), "UTF-8")
+        val doc = document("$baseUrl/?s=$q&paged=$page") ?: return AnimesPage(emptyList(), false)
+        val items = doc.animeCards()
+        val next = doc.selectFirst("a[rel=next],.next.page-numbers,a.next") != null
+        return AnimesPage(items, next && items.isNotEmpty())
+    }
+
+    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+        val doc = document(anime.url) ?: return anime
+        return anime.apply {
+            doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }?.let { title = it }
+            description = doc.selectFirst(".synopsis,.story,.description,.anime-story,meta[name=description]")
+                ?.let { if (it.tagName() == "meta") it.attr("content") else it.text() }
+            genre = doc.select("a[href*='/genre/'],a[href*='/category/'],a[href*='/type/']").eachText()
+                .distinct().joinToString(", ")
+            thumbnail_url = doc.selectFirst("img[alt*=بوستر],.anime-poster img,.poster img")
+                ?.let { it.attr("abs:data-src").ifBlank { it.attr("abs:src") } }
+                ?.takeIf { it.startsWith("http") } ?: thumbnail_url
+        }
+    }
+
+    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+        val doc = document(anime.url) ?: return emptyList()
+        return doc.select("a[href*='/episode/']").mapNotNull { a ->
+            val href = a.attr("abs:href").ifBlank { return@mapNotNull null }
+            val label = a.text().trim().ifBlank { a.selectFirst("img")?.attr("alt").orEmpty() }
+            val number = Regex("""(?:الحلقة|حلقة|episode|ep)\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+                .find(label)?.groupValues?.get(1)?.toFloatOrNull()
+                ?: Regex("""(\d+(?:\.\d+)?)""").find(href.substringBefore("?"))?.groupValues?.get(1)?.toFloatOrNull()
+                ?: 0f
+            SEpisode.create().apply {
+                url = href
+                name = label.ifBlank { "الحلقة $number" }
+                episode_number = number
+                preview_url = a.selectFirst("img")?.let { it.attr("abs:data-src").ifBlank { it.attr("abs:src") } }
+            }
+        }.distinctBy { it.url }.sortedBy { it.episode_number }
+    }
+
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+        val doc = document(episode.url) ?: return emptyList()
+        val found = linkedMapOf<String, String>()
+        val selector = "iframe[src],iframe[data-src],a[href],button,[data-src],[data-url],[data-link],[data-embed],[data-iframe],[data-server],[data-video],[onclick]"
+        for (el in doc.select(selector)) {
+            val label = el.text().trim().ifBlank { el.attr("title") }
+                .ifBlank { el.attr("aria-label") }.ifBlank { el.attr("data-server") }.ifBlank { "Server" }
+            val attrs = listOf("src","data-src","href","data-url","data-link","data-embed","data-iframe","data-server","data-video","onclick")
+            for (attr in attrs) {
+                val raw = el.attr(attr)
+                if (raw.isBlank()) continue
+                val candidates = mutableListOf(raw)
+                Regex("""https?://[^\s"'<>\\]+""").findAll(raw).forEach { candidates += it.value }
+                for (candidate in candidates) {
+                    val url = absolute(candidate, episode.url)
+                    if (!url.startsWith("http")) continue
+                    if (url.contains("/episode/") || url.contains("/anime/")) continue
+                    found.putIfAbsent(url, label)
+                }
+            }
+        }
+        return found.map { (url, label) ->
+            Hoster(hosterUrl = url, hosterName = label, memo = mapOf("episode" to episode.url))
+        }
+    }
+
+    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+        val referer = hoster.memo["episode"] ?: baseUrl
+        val found = linkedMapOf<String, String>()
+        val visited = mutableSetOf<String>()
+
+        suspend fun scan(url: String, ref: String, depth: Int) {
+            if (depth > 3 || !visited.add(url)) return
+            if (streamRegex.containsMatchIn(url)) {
+                found.putIfAbsent(url, ref)
+                return
+            }
+            val doc = document(url, ref) ?: return
+            val html = doc.html().replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+            streamRegex.findAll(html).forEach { found.putIfAbsent(it.value, url) }
+            doc.select("video[src],video source[src],source[src]").forEach {
+                val media = it.attr("abs:src").ifBlank { absolute(it.attr("src"), url) }
+                if (streamRegex.containsMatchIn(media)) found.putIfAbsent(media, url)
+            }
+            doc.select("iframe[src],iframe[data-src]").forEach {
+                val child = it.attr("abs:src").ifBlank { absolute(it.attr("data-src"), url) }
+                if (child.startsWith("http")) scan(child, url, depth + 1)
+            }
+        }
+
+        scan(hoster.hosterUrl, referer, 0)
+        return found.map { (media, ref) ->
+            Video(
+                videoUrl = media,
+                videoTitle = hoster.hosterName,
+                resolution = Regex("""(2160|1440|1080|720|480|360)""").find(media)?.value?.toIntOrNull(),
+                headers = Headers.headersOf("User-Agent", ua, "Referer", ref),
+            )
+        }
+    }
+}
