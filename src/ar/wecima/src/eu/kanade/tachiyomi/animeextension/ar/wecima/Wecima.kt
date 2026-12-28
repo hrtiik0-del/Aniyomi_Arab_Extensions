@@ -29,6 +29,7 @@ class Wecima : Source() {
 
     private fun headers(ref: String? = null) = Headers.Builder()
         .add("User-Agent", ua)
+        .add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         .add("Accept-Language", "ar,en-US;q=0.9")
         .apply { ref?.let { add("Referer", it) } }
         .build()
