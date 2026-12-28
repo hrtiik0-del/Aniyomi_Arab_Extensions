@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import extensions.utils.Source
+import extensions.utils.get
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -28,7 +29,7 @@ class Anime4Up : Source() {
     override val supportsLatest = true
 
     private val ua = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
-    private val headers = Headers.headersOf("User-Agent", ua, "Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+    private val requestHeaders = Headers.headersOf("User-Agent", ua, "Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
     private val streamRegex = Regex("""https?://[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
 
     private fun absolute(raw: String, from: String = baseUrl): String = runCatching {
@@ -41,10 +42,11 @@ class Anime4Up : Source() {
     }.getOrDefault("")
 
     private suspend fun document(url: String, referer: String? = null): Document? = try {
-        val h = headers.newBuilder().apply { referer?.let { set("Referer", it) } }.build()
-        client.get(url.toHttpUrl(), h, ensureSuccess = false).use { response ->
-            if (!response.isSuccessful) null else Jsoup.parse(response.body.string(), url)
-        }
+        val request = requestHeaders.newBuilder().apply {
+            referer?.let { set("Referer", it) }
+        }.build()
+        val response = client.get(url, request)
+        Jsoup.parse(response.body.string(), url)
     } catch (e: CancellationException) {
         throw e
     } catch (_: Throwable) {
