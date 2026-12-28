@@ -55,8 +55,6 @@ class Anime4Up : Source() {
         .add("Upgrade-Insecure-Requests", "1")
         .apply {
             referer?.let { add("Referer", it) }
-            // The player hosts only serve cleared visitors: reuse the cookies the app's
-            // WebView picked up after the Cloudflare challenge.
             webViewCookies(cookieUrl ?: referer ?: baseUrl)?.let { add("Cookie", it) }
         }
         .build()
@@ -125,7 +123,6 @@ class Anime4Up : Source() {
 
     // ============================== Popular ==============================
 
-    /** Home page rails, flattened. `تابع المشاهدة` is per-account and always empty here. */
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (page > 1) return AnimesPage(emptyList(), false)
         val doc = getDoc(baseUrl) ?: return AnimesPage(emptyList(), false)
@@ -139,7 +136,7 @@ class Anime4Up : Source() {
         return AnimesPage(items, false)
     }
 
-    // =============================== Latest ==============================
+    // =============================== Latest ===============================
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val url = if (page > 1) "$baseUrl/episode/page/$page/" else "$baseUrl/episode/"
@@ -163,7 +160,7 @@ class Anime4Up : Source() {
         return AnimesPage(items, doc.selectFirst("a.next.page-numbers") != null)
     }
 
-    // ============================== Details ===============================
+    // ============================== Details ==============================
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
         val doc = getDoc(anime.url) ?: throw Exception("Anime4Up: page not found")
@@ -194,7 +191,6 @@ class Anime4Up : Source() {
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         var doc = getDoc(anime.url) ?: return emptyList()
 
-        // Episode pages are valid entries too: walk up to the parent anime.
         if (anime.url.contains("/episode/")) {
             val parentUrl = doc.selectFirst("div.anime-page-link a")?.attr("abs:href")
             if (!parentUrl.isNullOrBlank()) doc = getDoc(parentUrl) ?: return emptyList()
@@ -221,7 +217,6 @@ class Anime4Up : Source() {
 
         collect(doc)
 
-        // Long anime keep older episodes behind a "load more" link.
         var next = doc.selectFirst("a.episodes-load-more")?.attr("abs:href")
         var guard = 0
         while (!next.isNullOrBlank() && guard++ < 50) {
@@ -253,23 +248,38 @@ class Anime4Up : Source() {
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val doc = getDoc(episode.url) ?: return emptyList()
 
-        return doc.select("ul#episode-servers li[data-watch], ul#watch-servers li[data-watch]")
-            .mapNotNull { li ->
-                val watchUrl = li.attr("data-watch").trim()
-                if (watchUrl.isEmpty()) return@mapNotNull null
+        // Anime4Up has used both data-watch and data-ep-url attributes.
+        // Accept either the server <li> or its nested <a>, and resolve relative URLs.
+        val serverNodes = doc.select(
+            "#episode-servers li, #episode-servers a, #watch-servers li, #watch-servers a, [data-ep-url], [data-watch]",
+        )
 
-                val serverName = li.selectFirst(".watch-server-name")?.text()?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: "سيرفر"
-                val quality = li.selectFirst(".quality")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+        return serverNodes.mapNotNull { node ->
+            val rawUrl = listOf("data-ep-url", "data-watch", "data-url", "data-src")
+                .firstNotNullOfOrNull { key -> node.attr(key).trim().takeIf { it.isNotEmpty() } }
+                ?: return@mapNotNull null
 
-                Hoster(
-                    hosterUrl = watchUrl,
-                    hosterName = listOfNotNull(serverName, quality).joinToString(" · "),
-                    memo = buildJsonObject { put("ep", episode.url) },
-                )
+            val watchUrl = when {
+                rawUrl.startsWith("//") -> "https:$rawUrl"
+                rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true) -> rawUrl
+                else -> doc.baseUri().toHttpUrlOrNull()?.resolve(rawUrl)?.toString().orEmpty()
             }
-            .distinctBy { it.hosterUrl }
+            if (!watchUrl.startsWith("http", ignoreCase = true)) return@mapNotNull null
+
+            val serverItem = generateSequence(node as Element?) { it.parent() }
+                .firstOrNull { it.tagName() == "li" } ?: node
+            val serverName = serverItem.selectFirst(".watch-server-name")?.text()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: serverItem.text().trim().takeIf { it.isNotEmpty() }
+                ?: "سيرفر"
+            val quality = serverItem.selectFirst(".quality")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+
+            Hoster(
+                hosterUrl = watchUrl,
+                hosterName = listOfNotNull(serverName, quality).joinToString(" · "),
+                memo = buildJsonObject { put("ep", episode.url) },
+            )
+        }.distinctBy { it.hosterUrl }
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
@@ -303,15 +313,12 @@ class Anime4Up : Source() {
         }
     }
 
-    /** VnxPlayer: the site now redirects `4l.*` to the `/Anime4up-Sx/` player, which keeps the HLS URL in `streamUrl`. */
     private suspend fun vnx(url: String, referer: String, serverName: String): List<StreamLink> {
         val (html, finalUrl) = bodyOf(url, referer) ?: return emptyList()
         val stream = VNX_STREAM.find(html)?.groupValues?.get(1) ?: return emptyList()
-
         return listOf(StreamLink(stream, "$serverName · HLS", referer = finalUrl))
     }
 
-    /** Laravel/Inertia player (`share4max`, `megamax`): the mirrors sit behind an X-Inertia request. */
     private suspend fun share4max(url: String, referer: String, serverName: String, depth: Int): List<StreamLink> {
         val qualities = inertiaQualities(url, referer) ?: return emptyList()
 
@@ -381,7 +388,6 @@ class Anime4Up : Source() {
         )
     }
 
-    /** Port of the CloudStream Voe decoder (`decryptF7`). */
     private fun decryptVoe(encoded: String): String? = runCatching {
         var text = encoded.map { c ->
             when {
@@ -428,7 +434,6 @@ class Anime4Up : Source() {
         val path = DOOD_PASS.find(html)?.value ?: return emptyList()
         val origin = finalUrl.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" } ?: return emptyList()
 
-        // The endpoint expects a jQuery XHR from the embed page, not a plain GET.
         val xhrHeaders = mapOf(
             "Accept" to "*/*",
             "Origin" to origin,
@@ -447,7 +452,6 @@ class Anime4Up : Source() {
         return listOf(StreamLink(streamUrl, "$serverName · مباشر", referer = finalUrl))
     }
 
-    /** mp4upload, ruby/morencius (Dean Edwards packed JS) and any player that embeds the manifest. */
     private suspend fun pageLinks(url: String, referer: String, serverName: String): List<StreamLink> {
         val (html, finalUrl) = bodyOf(url, referer) ?: return emptyList()
         val text = unpackJs(html) ?: html
@@ -515,11 +519,11 @@ class Anime4Up : Source() {
         private val DIRECT_STREAM = Regex("""\.(mp4|m3u8)\b|\bmaster\.txt\b""", RegexOption.IGNORE_CASE)
         private val SKIP_HOSTS = listOf("test-videos.co.uk", "acek-cdn.com")
         private val PREFERRED_MIRRORS = listOf("mp4upload.", "voe.sx", "lulustream.", "luluvdo.", "morencius.", "rubyvidhub.", "playmogo.")
-        private val VO_REDIRECT = Regex("""window\.location\.href\s*=\s*'([^']+)'""")
+        private val VO_REDIRECT = Regex("""window\\.location\\.href\\s*=\\s*'([^']+)'""")
         private val VO_PATTERNS = listOf("@$", "^^", "~@", "%?", "*~", "!!", "#&")
         private val VNX_STREAM = Regex("""let streamUrl = "([^"]+)"""")
-        private val VK_STREAM = Regex(""""(mp4_\d{3,4}|hls)":"(https:\\/\\/[^"]+)"""")
+        private val VK_STREAM = Regex(""""(mp4_\\d{3,4}|hls)":"(https:\\\\/\\\\/[^"]+)"""")
         private val DOOD_PASS = Regex("""/pass_md5/[^'"]+""")
-        private val PACKED_JS = Regex("""eval\(function\(p,a,c,k,e,[a-z]\)\{.*?\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split\('\|'\)""", RegexOption.DOT_MATCHES_ALL)
+        private val PACKED_JS = Regex("""eval\\(function\\(p,a,c,k,e,[a-z]\\)\\{.*?\\}\\('(.*?)',(\\d+),(\\d+),'(.*?)'\\.split\\('\\|'\\)""", RegexOption.DOT_MATCHES_ALL)
     }
 }
