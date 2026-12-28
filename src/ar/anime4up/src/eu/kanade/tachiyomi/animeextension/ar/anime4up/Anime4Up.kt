@@ -245,7 +245,7 @@ class Anime4Up : Source() {
                 val extracted = urlPattern.findAll(normalized).map { it.value.trimEnd(')', ';', ',') }.toList()
                 val values = if (extracted.isNotEmpty()) extracted else listOf(normalized)
                 for (value in values) {
-                    var link = value.trim().trim('"', '\\'', ' ')
+                    var link = value.trim().removeSurrounding("'").trim('"', ' ')
                     if (link.isBlank()) continue
 
                     // Some site builds store an encoded /vid/?id= value in data-link.
