@@ -172,7 +172,7 @@ class Anime4Up : Source() {
             val link = absolute(url, referer)
             if (!link.startsWith("http") || depth > 4 || !visited.add(link)) return
             if (streamRegex.containsMatchIn(link)) {
-                found.putIfAbsent(link, Video(link, title, quality ?: Regex("""(2160|1440|1080|720|480|360)""").find(link)?.value?.toIntOrNull(), requestHeaders.newBuilder().set("Referer", referer).build()))
+                found.putIfAbsent(link, Video(videoUrl = link, videoTitle = title, resolution = quality ?: Regex("""(2160|1440|1080|720|480|360)""").find(link)?.value?.toIntOrNull(), headers = requestHeaders.newBuilder().set("Referer", referer).build()))
                 return
             }
             val host = runCatching { link.toHttpUrl().host.lowercase() }.getOrDefault("")
@@ -188,12 +188,12 @@ class Anime4Up : Source() {
             val content = (html + "\n" + expanded).replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
             streamRegex.findAll(content).forEach { match ->
                 val media = match.value.trimEnd(')', ';', ',')
-                found.putIfAbsent(media, Video(media, title, quality ?: Regex("""(2160|1440|1080|720|480|360)""").find(media)?.value?.toIntOrNull(), requestHeaders.newBuilder().set("Referer", finalUrl).build()))
+                found.putIfAbsent(media, Video(videoUrl = media, videoTitle = title, resolution = quality ?: Regex("""(2160|1440|1080|720|480|360)""").find(media)?.value?.toIntOrNull(), headers = requestHeaders.newBuilder().set("Referer", finalUrl).build()))
             }
             val player = Jsoup.parse(html, finalUrl)
             player.select("video[src], video source[src], source[src]").forEach { source ->
                 val media = source.attr("abs:src").ifBlank { absolute(source.attr("src"), finalUrl) }
-                if (streamRegex.containsMatchIn(media)) found.putIfAbsent(media, Video(media, title, quality, requestHeaders.newBuilder().set("Referer", finalUrl).build()))
+                if (streamRegex.containsMatchIn(media)) found.putIfAbsent(media, Video(videoUrl = media, videoTitle = title, resolution = quality, headers = requestHeaders.newBuilder().set("Referer", finalUrl).build()))
             }
             player.select("iframe[src], iframe[data-src]").forEach { frame ->
                 val child = frame.attr("abs:src").ifBlank { absolute(frame.attr("data-src"), finalUrl) }
