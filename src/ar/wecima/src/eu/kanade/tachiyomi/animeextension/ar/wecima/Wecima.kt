@@ -126,7 +126,7 @@ class Wecima : Source() {
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         // Verified current Wecima trending catalog route: /trends.
         val url = if (page > 1) "$baseUrl/trends/page/$page" else "$baseUrl/trends"
-        val doc = page(url) ?: return AnimesPage(emptyList(), false)
+        val doc = page(url)
         val items = doc.cards()
         return AnimesPage(items, doc.hasNextPage())
     }
@@ -134,7 +134,7 @@ class Wecima : Source() {
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         // Verified current Wecima latest catalog route: /movies.
         val url = if (page > 1) "$baseUrl/movies/page/$page" else "$baseUrl/movies"
-        val doc = page(url) ?: return AnimesPage(emptyList(), false)
+        val doc = page(url)
         val items = doc.cards()
         return AnimesPage(items, doc.hasNextPage())
     }
@@ -142,13 +142,13 @@ class Wecima : Source() {
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
         val url = if (page > 1) "$baseUrl/?s=$q&paged=$page" else "$baseUrl/?s=$q"
-        val doc = page(url) ?: return AnimesPage(emptyList(), false)
+        val doc = page(url)
         val items = doc.cards()
         return AnimesPage(items, doc.hasNextPage())
     }
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = page(anime.url) ?: throw Exception("Wecima: تعذّر تحميل صفحة العمل")
+        val doc = page(anime.url)
         return anime.apply {
             title = doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() } ?: title
             description = doc.selectFirst(".Story,.story,.Description,.description,[itemprop=description]")?.text()?.trim()
@@ -161,7 +161,7 @@ class Wecima : Source() {
     }
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = page(anime.url) ?: return emptyList()
+        val doc = page(anime.url)
         val seen = mutableSetOf<String>()
         val episodes = doc.select("a[href*='/watch/'],a[href*='/episode/']").mapNotNull { a ->
             val href = a.attr("abs:href")
