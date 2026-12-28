@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.net.URLEncoder
@@ -189,23 +190,45 @@ class AnimeSlayer : Source() {
         )
         for (resolverUrl in resolverUrls) {
             val links = try {
-                val response = client.get(resolverUrl.toHttpUrl(), apiHeaders)
-                val parsed = kotlinx.serialization.json.Json.parseToJsonElement(response.body.string())
-                (parsed as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                    ?.filter { it.startsWith("http://") || it.startsWith("https://") }
-                    .orEmpty()
+                client.get(resolverUrl.toHttpUrl(), apiHeaders).use { response ->
+                    parseResolverLinks(response.body.string())
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 emptyList()
             }
-            if (links.isNotEmpty()) {
-                return links.distinct().mapIndexed { index, url ->
-                    Hoster(hosterUrl = url, hosterName = "سيرفر ${index + 1}")
-                }
-            }
+            if (links.isNotEmpty()) return links.toHosters()
         }
-        return emptyList()
+
+        // Match the provider's secondary POST resolver when both GET endpoints return no links.
+        val postLinks = try {
+            val form = FormBody.Builder()
+                .add("n", token)
+                .add("inf", "")
+                .build()
+            client.post("$baseUrl/la/public/api/fw", apiHeaders, form).use { response ->
+                parseResolverLinks(response.body.string())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        return postLinks.toHosters()
+    }
+
+    private fun List<String>.toHosters(): List<Hoster> =
+        distinct().mapIndexed { index, url ->
+            Hoster(hosterUrl = url, hosterName = "سيرفر ${index + 1}")
+        }
+
+    private fun parseResolverLinks(body: String): List<String> {
+        val parsed = kotlinx.serialization.json.Json.parseToJsonElement(body)
+        return (parsed as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.filter { it.startsWith("http://") || it.startsWith("https://") }
+            .orEmpty()
+    }
     }
 
     private fun resolveFwParam(episode: JsonObject): String? {
@@ -213,15 +236,20 @@ class AnimeSlayer : Source() {
         var cdnFallback: String? = null
         for (server in urls) {
             val link = server.str("episode_url")?.replace("\\/", "/") ?: continue
-            Regex("[?&]n=([^&]+)").find(link)?.groupValues?.get(1)?.let { return it }
+            Regex("[?&]n=([^&]+)").find(link)?.groupValues?.get(1)?.let {
+                return decodeQueryValue(it).replace("\\\\/", "/")
+            }
             if (cdnFallback == null) {
-                val slug = Regex("[?&]f=([^&]+)").find(link)?.groupValues?.get(1)
-                val ep = Regex("[?&]e=([^&]+)").find(link)?.groupValues?.get(1)
+                val slug = Regex("[?&]f=([^&]+)").find(link)?.groupValues?.get(1)?.let(::decodeQueryValue)
+                val ep = Regex("[?&]e=([^&]+)").find(link)?.groupValues?.get(1)?.let(::decodeQueryValue)
                 if (slug != null && ep != null) cdnFallback = "$slug\\$ep"
             }
         }
         return cdnFallback
     }
+
+    private fun decodeQueryValue(value: String): String =
+        runCatching { java.net.URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val f2Url = hoster.hosterUrl
