@@ -248,8 +248,32 @@ class Anime4Up : Source() {
         null
     }
 
+    private fun parseMirrorLinks(payload: String): List<String> = runCatching {
+        val root = kotlinx.serialization.json.Json.parseToJsonElement(payload).jsonObject
+        val props = root["props"]?.jsonObject ?: root
+        val streams = props["streams"]?.jsonObject ?: return@runCatching emptyList()
+        val data = streams["data"]?.jsonArray ?: return@runCatching emptyList()
+        data.flatMap { item ->
+            item.jsonObject["mirrors"]?.jsonArray?.mapNotNull { mirror ->
+                mirror.jsonObject["link"]?.jsonPrimitive?.contentOrNull?.let { value ->
+                    when {
+                        value.startsWith("//") -> "https:$value"
+                        value.startsWith("http://") || value.startsWith("https://") -> value
+                        else -> null
+                    }
+                }
+            } ?: emptyList()
+        }.distinct()
+    }.getOrDefault(emptyList())
+
     private suspend fun inertiaMirrorLinks(url: String, referer: String): List<String> {
         val first = playerBody(url, referer) ?: return emptyList()
+
+        // MegaMax /iframe/{id} returns the Inertia page payload as JSON directly.
+        // Older /embed/{id} pages may return HTML with an app page/version instead.
+        val directLinks = parseMirrorLinks(first.first)
+        if (directLinks.isNotEmpty()) return directLinks
+
         val script = Jsoup.parse(first.first, first.second).selectFirst("script[data-page=app]")
             ?.let { it.data().ifBlank { it.html() } }?.takeIf { it.isNotBlank() } ?: return emptyList()
         val version = runCatching {
@@ -268,21 +292,7 @@ class Anime4Up : Source() {
         } catch (_: Throwable) {
             return emptyList()
         }
-        return runCatching {
-            val streams = kotlinx.serialization.json.Json.parseToJsonElement(payload).jsonObject["props"]?.jsonObject
-                ?.get("streams")?.jsonObject?.get("data")?.jsonArray ?: return@runCatching emptyList()
-            streams.flatMap { item ->
-                item.jsonObject["mirrors"]?.jsonArray?.mapNotNull { mirror ->
-                    mirror.jsonObject["link"]?.jsonPrimitive?.contentOrNull?.let { value ->
-                        when {
-                            value.startsWith("//") -> "https:$value"
-                            value.startsWith("http://") || value.startsWith("https://") -> value
-                            else -> null
-                        }
-                    }
-                } ?: emptyList()
-            }.distinct()
-        }.getOrDefault(emptyList())
+        return parseMirrorLinks(payload)
     }
 
     private fun unpackPackedJs(html: String): String? {
