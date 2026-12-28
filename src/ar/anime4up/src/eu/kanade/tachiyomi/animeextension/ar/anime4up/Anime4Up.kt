@@ -79,7 +79,7 @@ class Anime4Up : Source() {
         select("a[href*='/anime/']").mapNotNull { it.toAnime() }.distinctBy { it.url }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val url = if (page == 1) baseUrl else "$baseUrl/anime/page/$page/"
+        val url = if (page == 1) "$baseUrl/anime/" else "$baseUrl/anime/page/$page/"
         val doc = document(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.animeCards()
         val next = doc.firstElement("a[rel=next],.next.page-numbers,a.next") != null
