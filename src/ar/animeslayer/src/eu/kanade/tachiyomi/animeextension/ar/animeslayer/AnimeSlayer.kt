@@ -243,10 +243,21 @@ class AnimeSlayer : Source() {
                 serverName != "AnimeSlayer" -> serverName
                 else -> "سيرفر ${result.size + 1}"
             }
-            // Keep only StreamTape servers as requested; other hosters are intentionally omitted.
-            links.distinct()
-                .filter { it.contains("streamtape", ignoreCase = true) }
-                .forEach { link -> result += Hoster(hosterUrl = link, hosterName = "StreamTape") }
+            // Preserve every host returned by AnimeSlayer's resolver.
+            links.distinct().forEach { link ->
+                val hostLabel = when {
+                    link.contains("streamtape", ignoreCase = true) -> "StreamTape"
+                    link.contains("streamwish", ignoreCase = true) -> "StreamWish"
+                    link.contains("dood", ignoreCase = true) -> "DoodStream"
+                    link.contains("voe", ignoreCase = true) -> "Voe"
+                    link.contains("ok.ru", ignoreCase = true) -> "OK.ru"
+                    link.contains("mediafire", ignoreCase = true) -> "MediaFire"
+                    link.contains("playmate", ignoreCase = true) -> "Playmate"
+                    else -> runCatching { java.net.URI(link).host?.removePrefix("www.") }
+                        .getOrNull()?.takeIf { it.isNotBlank() } ?: label
+                }
+                result += Hoster(hosterUrl = link, hosterName = hostLabel)
+            }
         }
         return result.distinctBy { it.hosterUrl }
     }
