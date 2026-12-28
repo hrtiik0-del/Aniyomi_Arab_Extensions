@@ -330,15 +330,15 @@ class AnimeSlayer : Source() {
         val pages = listOfNotNull(normalized, decodePacker(normalized))
         val found = linkedSetOf<String>()
         for (page in pages) {
-            val mediaRegex = Regex("""https?://[^"'<>\\s\\\\]+?\\.(?:m3u8|mp4|mkv|webm)(?:\\?[^"'<>\\s\\\\]*)?""", RegexOption.IGNORE_CASE)
+            val mediaRegex = Regex("""https?://[^"'<> \s\\]+?\.(?:m3u8|mp4|mkv|webm)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
             mediaRegex.findAll(page).forEach { found += it.value.trimEnd(')', ';', ',') }
-            Regex("""(?i)(?:file|src)\\s*:\\s*["']([^"']+)["']""")
+            Regex("""(?i)(?:file|src)\s*:\s*["']([^"']+)["']""")
                 .findAll(page)
                 .forEach { match ->
                     val value = match.groupValues[1].replace("\\\\/", "/").trim()
                     if (value.startsWith("http") && isDirectMedia(value)) found += value
                 }
-            Regex("""src:\\s*["']([^,"']+),([^"']+)["']""").findAll(page).forEach { m ->
+            Regex("""src:\s*["']([^,"']+),([^"']+)["']""").findAll(page).forEach { m ->
                 val host = m.groupValues[1].replace("\\\\/", "/")
                 val path = m.groupValues[2].replace("\\\\/", "/")
                 if (host.startsWith("http")) found += host.trimEnd('/') + "/" + path.trim('/') + "/index-v1-a1.m3u8"
@@ -351,7 +351,7 @@ class AnimeSlayer : Source() {
         val start = html.indexOf("function(p,a,c,k,e,d)")
         if (start < 0) return null
         val matcher = Regex(
-            """\\((['"])(.*?)\\1,\\s*(\\d+),(\\d+),\\s*['"]([^'"]*)['"]\\.split\\(['"]\\|['"]\\)""",
+            """\((['"])(.*?)\1,\s*(\d+),(\d+),\s*['"]([^'"]*)['"]\.split\(['"]\|['"]\)""",
             RegexOption.DOT_MATCHES_ALL,
         ).find(html.substring(start)) ?: return null
         val payload = matcher.groupValues[2]
