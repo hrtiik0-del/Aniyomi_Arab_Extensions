@@ -59,27 +59,38 @@ class Anime4Up : Source() {
     }
 
     private fun Element.toAnime(): SAnime? {
-        val href = attr("abs:href").ifBlank { return null }
-        if (!href.startsWith(baseUrl) || !Regex("/anime/[^/]+/?").containsMatchIn(href)) return null
-        val image: String = firstElement("img")?.let {
-            it.attr("abs:data-src").ifBlank { it.attr("abs:data-lazy-src") }.ifBlank { it.attr("abs:src") }
+        val href = attr("abs:href").substringBefore("#").trim()
+        if (!href.startsWith(baseUrl) || !Regex("/anime/[^/]+/?(?:$|[?#])").containsMatchIn(href)) return null
+        if (href.contains("/episode/")) return null
+
+        val imageElement = firstElement("img")
+        val image = imageElement?.let {
+            it.attr("abs:data-src").ifBlank { it.attr("abs:data-lazy-src") }
+                .ifBlank { it.attr("abs:data-original") }.ifBlank { it.attr("abs:src") }
         }.orEmpty()
-        val title = firstElement("h2,h3,h4,.title,.anime-title")?.text()?.trim().orEmpty()
-            .ifBlank { firstElement("img")?.attr("alt").orEmpty().trim() }
-            .ifBlank { attr("title").trim() }
-        if (title.isBlank()) return null
+        val title = attr("title").trim()
+            .ifBlank { firstElement("h2,h3,h4,.title,.anime-title,.anime-name")?.text()?.trim().orEmpty() }
+            .ifBlank { imageElement?.attr("alt")?.trim().orEmpty() }
+            .ifBlank { firstElement("[class*=title]")?.text()?.trim().orEmpty() }
+            .ifBlank { text().trim() }
+        if (href.isBlank() || title.isBlank()) return null
+
         return SAnime.create().apply {
-            url = href.substringBefore("#")
+            url = href
             this.title = title.replace(Regex("""\s+"""), " ")
             thumbnail_url = image.takeIf { it.startsWith("http") }
         }
     }
 
     private fun Document.animeCards(): List<SAnime> =
-        select("a[href*='/anime/']").mapNotNull { it.toAnime() }.distinctBy { it.url }
+        select("a[href*='/anime/'],.anime-card a[href],.anime__item a[href],.anime-item a[href]")
+            .mapNotNull { it.toAnime() }
+            .distinctBy { it.url }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val url = if (page == 1) "$baseUrl/anime/" else "$baseUrl/anime/page/$page/"
+        // The site's /anime/ route redirects to the weekly broadcast schedule.
+        // Its homepage contains the actual anime cards and pagination.
+        val url = if (page <= 1) baseUrl else "$baseUrl/page/$page/"
         val doc = document(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.animeCards()
         val next = doc.firstElement("a[rel=next],.next.page-numbers,a.next") != null
