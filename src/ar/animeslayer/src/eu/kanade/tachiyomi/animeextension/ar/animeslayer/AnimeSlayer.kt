@@ -243,7 +243,10 @@ class AnimeSlayer : Source() {
                 serverName != "AnimeSlayer" -> serverName
                 else -> "سيرفر ${result.size + 1}"
             }
-            links.distinct().forEach { link -> result += Hoster(hosterUrl = link, hosterName = label) }
+            // Keep only StreamTape servers as requested; other hosters are intentionally omitted.
+            links.distinct()
+                .filter { it.contains("streamtape", ignoreCase = true) }
+                .forEach { link -> result += Hoster(hosterUrl = link, hosterName = "StreamTape") }
         }
         return result.distinctBy { it.hosterUrl }
     }
