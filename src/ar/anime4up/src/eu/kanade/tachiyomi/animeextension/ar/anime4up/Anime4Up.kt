@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.ar.anime4up
 
+import android.util.Base64
+
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -147,64 +149,107 @@ class Anime4Up : Source() {
         }.distinctBy { it.url }.sortedBy { it.episode_number }
     }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val doc = document(episode.url) ?: return emptyList()
-        val found = linkedMapOf<String, String>()
-        val selector = "iframe[src],iframe[data-src],a[href],button,[data-src],[data-url],[data-link],[data-embed],[data-iframe],[data-server],[data-video],[onclick]"
-        for (el in doc.select(selector)) {
-            val label = el.text().trim().ifBlank { el.attr("title") }
-                .ifBlank { el.attr("aria-label") }.ifBlank { el.attr("data-server") }.ifBlank { "Server" }
-            val attrs = listOf("src","data-src","href","data-url","data-link","data-embed","data-iframe","data-server","data-video","onclick")
-            for (attr in attrs) {
-                val raw = el.attr(attr)
-                if (raw.isBlank()) continue
-                val candidates = mutableListOf(raw)
-                Regex("""https?://[^\s"'<>\\]+""").findAll(raw).forEach { candidates += it.value }
-                for (candidate in candidates) {
-                    val url = absolute(candidate, episode.url)
-                    if (!url.startsWith("http")) continue
-                    if (url.contains("/episode/") || url.contains("/anime/")) continue
-                    found.putIfAbsent(url, label)
-                }
-            }
-        }
-        return found.map { (url, label) ->
-            Hoster(hosterUrl = url, hosterName = label, memo = buildJsonObject { put("episode", episode.url) })
-        }
-    }
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
+        listOf(
+            Hoster(
+                hosterUrl = episode.url,
+                hosterName = name,
+                memo = buildJsonObject { put("episode", episode.url) },
+            ),
+        )
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val referer = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: baseUrl
-        val found = linkedMapOf<String, String>()
+        val episodeUrl = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: hoster.hosterUrl
+        val doc = document(episodeUrl) ?: return emptyList()
+        val found = linkedMapOf<String, Video>()
         val visited = mutableSetOf<String>()
 
-        suspend fun scan(url: String, ref: String, depth: Int) {
+        suspend fun scan(url: String, referer: String, title: String, quality: Int?, depth: Int) {
             if (depth > 3 || !visited.add(url)) return
             if (streamRegex.containsMatchIn(url)) {
-                found.putIfAbsent(url, ref)
+                found.putIfAbsent(
+                    url,
+                    Video(
+                        videoUrl = url,
+                        videoTitle = title,
+                        resolution = quality ?: Regex("""(2160|1440|1080|720|480|360)""")
+                            .find(url)?.value?.toIntOrNull(),
+                        headers = Headers.headersOf("User-Agent", ua, "Referer", referer),
+                    ),
+                )
                 return
             }
-            val doc = document(url, ref) ?: return
-            val html = doc.html().replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-            streamRegex.findAll(html).forEach { found.putIfAbsent(it.value, url) }
-            doc.select("video[src],video source[src],source[src]").forEach {
-                val media = it.attr("abs:src").ifBlank { absolute(it.attr("src"), url) }
-                if (streamRegex.containsMatchIn(media)) found.putIfAbsent(media, url)
+
+            val page = document(url, referer) ?: return
+            val html = page.html().replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+            streamRegex.findAll(html).forEach { match ->
+                val media = match.value
+                found.putIfAbsent(
+                    media,
+                    Video(
+                        videoUrl = media,
+                        videoTitle = title,
+                        resolution = quality ?: Regex("""(2160|1440|1080|720|480|360)""")
+                            .find(media)?.value?.toIntOrNull(),
+                        headers = Headers.headersOf("User-Agent", ua, "Referer", url),
+                    ),
+                )
             }
-            doc.select("iframe[src],iframe[data-src]").forEach {
-                val child = it.attr("abs:src").ifBlank { absolute(it.attr("data-src"), url) }
-                if (child.startsWith("http")) scan(child, url, depth + 1)
+            page.select("video[src],video source[src],source[src]").forEach { source ->
+                val media = source.attr("abs:src").ifBlank { absolute(source.attr("src"), url) }
+                if (streamRegex.containsMatchIn(media)) {
+                    found.putIfAbsent(
+                        media,
+                        Video(
+                            videoUrl = media,
+                            videoTitle = title,
+                            resolution = quality,
+                            headers = Headers.headersOf("User-Agent", ua, "Referer", url),
+                        ),
+                    )
+                }
+            }
+            page.select("iframe[src],iframe[data-src]").forEach { frame ->
+                val child = frame.attr("abs:src").ifBlank { absolute(frame.attr("data-src"), url) }
+                if (child.startsWith("http")) scan(child, url, title, quality, depth + 1)
             }
         }
 
-        scan(hoster.hosterUrl, referer, 0)
-        return found.map { (media, ref) ->
-            Video(
-                videoUrl = media,
-                videoTitle = hoster.hosterName,
-                resolution = Regex("""(2160|1440|1080|720|480|360)""").find(media)?.value?.toIntOrNull(),
-                headers = Headers.headersOf("User-Agent", ua, "Referer", ref),
-            )
+        // ArabSeed-style extraction: read each server's data-link, label and quality.
+        val serverElements = doc.select("[data-link]")
+        for (server in serverElements) {
+            var link = server.attr("data-link").trim()
+            if (link.isBlank()) continue
+            if (link.contains("/vid/?id=")) {
+                val encoded = link.substringAfter("id=").substringBefore("&")
+                link = runCatching {
+                    String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+                }.getOrDefault("")
+            }
+            if (link.startsWith("//")) link = "https:$link"
+            if (!link.startsWith("http")) link = absolute(link, episodeUrl)
+            if (!link.startsWith("http")) continue
+
+            val serverName = server.attr("data-server").ifBlank {
+                server.attr("title").ifBlank { server.text().trim().ifBlank { "Server" } }
+            }
+            val qualityText = server.attr("data-qu").ifBlank { server.attr("data-quality") }
+            val quality = Regex("""\d{3,4}""").find(qualityText)?.value?.toIntOrNull()
+            val serverTitle = if (quality != null) "$serverName ($quality p)" else serverName
+            scan(link, episodeUrl, serverTitle, quality, 0)
         }
+
+        // Fallback for pages that expose iframe or video links without data-link.
+        if (serverElements.isEmpty()) {
+            val candidates = doc.select("iframe[src],iframe[data-src],video[src],video source[src],source[src]")
+            for (element in candidates) {
+                val link = element.attr("abs:src").ifBlank {
+                    absolute(element.attr("data-src").ifBlank { element.attr("src") }, episodeUrl)
+                }
+                if (link.startsWith("http")) scan(link, episodeUrl, hoster.hosterName, null, 0)
+            }
+        }
+
+        return found.values.toList()
     }
 }
