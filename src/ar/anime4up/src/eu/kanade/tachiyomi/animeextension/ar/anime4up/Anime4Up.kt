@@ -53,7 +53,12 @@ class Anime4Up : Source() {
         null
     }
 
-    private fun Element.firstElement(selector: String): Element? {\n        val iterator = select(selector).iterator()\n        return if (iterator.hasNext()) iterator.next() else null\n    }\n\n    private fun Element.toAnime(): SAnime? {
+    private fun Element.firstElement(selector: String): Element? {
+        val iterator = select(selector).iterator()
+        return if (iterator.hasNext()) iterator.next() else null
+    }
+
+    private fun Element.toAnime(): SAnime? {
         val href = attr("abs:href").ifBlank { return null }
         if (!href.startsWith(baseUrl) || !Regex("/anime/[^/]+/?").containsMatchIn(href)) return null
         val image: String = firstElement("img")?.let {
