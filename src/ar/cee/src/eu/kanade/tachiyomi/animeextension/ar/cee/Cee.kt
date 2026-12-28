@@ -125,14 +125,14 @@ class Cee : Source() {
 
         val zeroPage = (page - 1).coerceAtLeast(0)
         val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
-        val suffix = "level=0&videoTitle=${encode(q)}" +
+        val common = "level=0&videoTitle=${encode(q)}" +
             "&staffTitle=${encode(q)}&year=1900,$year" +
-            "&page=$zeroPage&type=all&itemsPerPage=30"
+            "&page=$zeroPage&itemsPerPage=30"
 
-        // Search the movie and series catalogs separately, matching the
-        // videoKind split used by the browse endpoint.
-        val movies = apiArr("AdvancedSearch?$suffix&videoKind=1")
-        val series = apiArr("AdvancedSearch?$suffix&videoKind=2")
+        // AdvancedSearch uses the "type" parameter (movie/series), not
+        // videoKind. Query each type explicitly so series are included.
+        val movies = apiArr("AdvancedSearch?$common&type=movie")
+        val series = apiArr("AdvancedSearch?$common&type=series")
         val items = (movies + series)
             .distinctBy { it.str("nb") }
             .mapNotNull { it.toSAnime() }
