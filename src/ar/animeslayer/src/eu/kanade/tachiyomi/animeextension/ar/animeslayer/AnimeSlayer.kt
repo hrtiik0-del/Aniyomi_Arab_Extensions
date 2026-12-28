@@ -338,7 +338,6 @@ class AnimeSlayer : Source() {
                     val value = match.groupValues[1].replace("\\\\/", "/").trim()
                     if (value.startsWith("http") && isDirectMedia(value)) found += value
                 }
-            // Some AnimeSlayer players split the media host and path.
             Regex("""src:\\s*["']([^,"']+),([^"']+)["']""").findAll(page).forEach { m ->
                 val host = m.groupValues[1].replace("\\\\/", "/")
                 val path = m.groupValues[2].replace("\\\\/", "/")
@@ -348,25 +347,22 @@ class AnimeSlayer : Source() {
         return found.toList()
     }
 
-    // Decode the common Dean Edwards P.A.C.K.E.R. player payload used by AnimeSlayer mirrors.
     private fun decodePacker(html: String): String? {
         val start = html.indexOf("function(p,a,c,k,e,d)")
         if (start < 0) return null
-        val tail = html.substring(start)
         val matcher = Regex(
             """\\((['"])(.*?)\\1,\\s*(\\d+),(\\d+),\\s*['"]([^'"]*)['"]\\.split\\(['"]\\|['"]\\)""",
             RegexOption.DOT_MATCHES_ALL,
-        ).find(tail) ?: return null
+        ).find(html.substring(start)) ?: return null
         val payload = matcher.groupValues[2]
         val radix = matcher.groupValues[3].toIntOrNull() ?: return null
         val count = matcher.groupValues[4].toIntOrNull() ?: return null
         val keys = matcher.groupValues[5].split("|")
-        if (payload.isEmpty() || radix !in 2..36 || count < 1 || count > 10000) return null
+        if (payload.isEmpty() || radix !in 2..36 || count !in 1..10000) return null
         var output = payload
         for (i in (count - 1) downTo 0) {
             val key = keys.getOrNull(i) ?: continue
-            val symbol = packerSymbol(i, radix)
-            output = Regex("\\b" + Regex.escape(symbol) + "\\b").replace(output) { key }
+            output = Regex("\\b" + Regex.escape(packerSymbol(i, radix)) + "\\b").replace(output) { key }
         }
         return output
     }
