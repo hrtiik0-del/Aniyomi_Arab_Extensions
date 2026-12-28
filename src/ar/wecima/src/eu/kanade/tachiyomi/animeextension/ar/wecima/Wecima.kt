@@ -49,22 +49,20 @@ class Wecima : Source() {
         val a = if (tagName() == "a") this else selectFirst("a[href]") ?: return null
         val href = a.attr("abs:href").ifBlank { a.attr("href") }
         val parsed = href.toHttpUrlOrNull() ?: return null
-        val siteHost = baseUrl.toHttpUrl().host.removePrefix("www.")
-        val linkHost = parsed.host.removePrefix("www.")
         val path = parsed.encodedPath.lowercase()
-        if (linkHost != siteHost || !listOf("/watch/", "/movie/", "/series/", "/anime/").any { path.contains(it) }) return null
+        if (!listOf("/watch/", "/movie/", "/series/", "/anime/").any { path.contains(it) }) return null
 
-        val card = a.parent()?.parent() ?: a.parent() ?: a
+        val card = a.closest("article, .MovieBlock, .GridItem, .Thumb--GridItem, .PostItem, li") ?: a.parent()?.parent() ?: a.parent() ?: a
         val img = a.selectFirst("img") ?: card.selectFirst("img")
         val image = img?.let {
-            sequenceOf("data-src", "data-lazy-src", "data-original", "src", "srcset")
+            sequenceOf("data-src", "data-lazy-src", "data-original", "data-lazy", "src", "srcset")
                 .map { attr -> it.attr("abs:$attr").ifBlank { it.attr(attr) } }
                 .firstOrNull { value -> value.isNotBlank() }
                 ?.substringBefore(",")?.substringBefore(" ")?.trim()
         }.orEmpty()
         val slugTitle = parsed.pathSegments.lastOrNull().orEmpty()
             .substringBeforeLast(".").replace(Regex("[-_]+"), " ")
-            .replace(Regex("\\s+"), " ").trim().orEmpty()
+            .replace(Regex("\\s+"), " ").trim()
         val title = sequenceOf(
             a.attr("title"),
             a.attr("aria-label"),
@@ -86,12 +84,19 @@ class Wecima : Source() {
     }
 
     private fun Document.cards(): List<SAnime> {
-        // Parse Wecima's current /watch/ links and retain a slug-derived title
-        // when a card's visible text or lazy-loaded image metadata is absent.
+        // The current public catalog uses /watch/{slug} links. Resolve them
+        // against the final page host so redirects to the site's canonical
+        // hostname do not cause every result to be discarded.
+        val pageHost = location().toHttpUrlOrNull()?.host?.removePrefix("www.")
+            ?: baseUrl.toHttpUrl().host.removePrefix("www.")
         return select("a[href]")
             .mapNotNull { a ->
-                val path = a.attr("abs:href").toHttpUrlOrNull()?.encodedPath?.lowercase().orEmpty()
-                if (listOf("/watch/", "/movie/", "/series/", "/anime/").any { path.contains(it) }) a.toAnime() else null
+                val parsed = a.attr("abs:href").toHttpUrlOrNull() ?: return@mapNotNull null
+                val path = parsed.encodedPath.lowercase()
+                val sameSite = parsed.host.removePrefix("www.") == pageHost
+                if (sameSite && listOf("/watch/", "/movie/", "/series/", "/anime/").any { path.contains(it) }) {
+                    a.toAnime()
+                } else null
             }
             .distinctBy { it.url }
     }
@@ -112,8 +117,8 @@ class Wecima : Source() {
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        // Latest films are listed at /movies; /movies/recent is not a live route.
-        val url = if (page > 1) "$baseUrl/movies/recent/page/$page" else "$baseUrl/movies/recent"
+        // The live Wecima latest catalog is /movies/all.
+        val url = if (page > 1) "$baseUrl/movies/all/page/$page" else "$baseUrl/movies/all"
         val doc = page(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
         return AnimesPage(items, doc.hasNextPage())
