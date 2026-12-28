@@ -327,16 +327,53 @@ class AnimeSlayer : Source() {
             .replace("\\/", "/")
             .replace("&amp;", "&")
             .replace("\\u0026", "&")
+        val pages = listOfNotNull(normalized, decodePacker(normalized))
         val found = linkedSetOf<String>()
-        val mediaRegex = Regex("""https?://[^\s"'<>]+?\.(?:m3u8|mp4|mkv|webm)(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
-        mediaRegex.findAll(normalized).forEach { found += it.value.trimEnd(')', ';', ',') }
-        Regex("""(?i)(?:file|src)\s*:\s*["']([^"']+)["']""")
-            .findAll(normalized)
-            .forEach { match ->
-                val value = match.groupValues[1].replace("\\\\/", "/")
-                if (value.startsWith("http") && isDirectMedia(value)) found += value
+        for (page in pages) {
+            val mediaRegex = Regex("""https?://[^"'<>\\s\\\\]+?\\.(?:m3u8|mp4|mkv|webm)(?:\\?[^"'<>\\s\\\\]*)?""", RegexOption.IGNORE_CASE)
+            mediaRegex.findAll(page).forEach { found += it.value.trimEnd(')', ';', ',') }
+            Regex("""(?i)(?:file|src)\\s*:\\s*["']([^"']+)["']""")
+                .findAll(page)
+                .forEach { match ->
+                    val value = match.groupValues[1].replace("\\\\/", "/").trim()
+                    if (value.startsWith("http") && isDirectMedia(value)) found += value
+                }
+            // Some AnimeSlayer players split the media host and path.
+            Regex("""src:\\s*["']([^,"']+),([^"']+)["']""").findAll(page).forEach { m ->
+                val host = m.groupValues[1].replace("\\\\/", "/")
+                val path = m.groupValues[2].replace("\\\\/", "/")
+                if (host.startsWith("http")) found += host.trimEnd('/') + "/" + path.trim('/') + "/index-v1-a1.m3u8"
             }
+        }
         return found.toList()
+    }
+
+    // Decode the common Dean Edwards P.A.C.K.E.R. player payload used by AnimeSlayer mirrors.
+    private fun decodePacker(html: String): String? {
+        val start = html.indexOf("function(p,a,c,k,e,d)")
+        if (start < 0) return null
+        val tail = html.substring(start)
+        val matcher = Regex(
+            """\\((['"])(.*?)\\1,\\s*(\\d+),(\\d+),\\s*['"]([^'"]*)['"]\\.split\\(['"]\\|['"]\\)""",
+            RegexOption.DOT_MATCHES_ALL,
+        ).find(tail) ?: return null
+        val payload = matcher.groupValues[2]
+        val radix = matcher.groupValues[3].toIntOrNull() ?: return null
+        val count = matcher.groupValues[4].toIntOrNull() ?: return null
+        val keys = matcher.groupValues[5].split("|")
+        if (payload.isEmpty() || radix !in 2..36 || count < 1 || count > 10000) return null
+        var output = payload
+        for (i in (count - 1) downTo 0) {
+            val key = keys.getOrNull(i) ?: continue
+            val symbol = packerSymbol(i, radix)
+            output = Regex("\\b" + Regex.escape(symbol) + "\\b").replace(output) { key }
+        }
+        return output
+    }
+
+    private fun packerSymbol(value: Int, radix: Int): String {
+        if (value < radix) return Integer.toString(value, radix)
+        return packerSymbol(value / radix, radix) + Integer.toString(value % radix, radix)
     }
 
     private suspend fun resolveMediafire(url: String, label: String): Video? {
