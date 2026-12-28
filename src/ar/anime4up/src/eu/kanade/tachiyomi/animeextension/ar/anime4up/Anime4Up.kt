@@ -215,90 +215,65 @@ class Anime4Up : Source() {
             }
         }
 
-        // The host names are shared across episodes, but each episode has its own server URL/ID.
-        // Read links from the episode's own server rows instead of hard-coding sample file URLs.
-        val serverHosts = listOf(
-            "megamax.me", "mega.nz", "mediafire.com", "gofile.io", "uqload",
-            "dsvplay.com", "vikingfile.com", "workupload.com", "mp4upload.com", "voe.sx",
-        )
-        val serverElements = doc.select(
-            "[data-link], [data-url], [data-href], [data-embed], [data-src], " +
-                "a[href], iframe[src], iframe[data-src], button[onclick], [onclick]",
-        )
-        val urlPattern = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
-        val candidates = linkedMapOf<String, Pair<Element, String>>()
+        // Anime4Up stores each watch server as a data-watch hash.
+        // The actual player URL is returned by its same-origin POST endpoint.
+        val episodeId = Regex("""postid-(\\d+)""")
+            .find(doc.body().className())?.groupValues?.get(1)
+            ?: Regex("""postid-(\\d+)""").find(doc.html())?.groupValues?.get(1)
+            ?: return emptyList()
 
-        for (element in serverElements) {
-            val rawValues = listOf(
-                element.attr("data-link"),
-                element.attr("data-url"),
-                element.attr("data-href"),
-                element.attr("data-embed"),
-                element.attr("data-src"),
-                element.attr("href"),
-                element.attr("src"),
-                element.attr("onclick"),
-            ).filter { it.isNotBlank() }
+        val endpoint = episodeUrl.toHttpUrl().newBuilder()
+            .addQueryParameter("a4sl_media", "1")
+            .build()
+            .toString()
 
-            for (rawValue in rawValues) {
-                val normalized = rawValue.replace("\\/", "/").replace("&amp;", "&")
-                val extracted = urlPattern.findAll(normalized).map { it.value.trimEnd(')', ';', ',') }.toList()
-                val values = if (extracted.isNotEmpty()) extracted else listOf(normalized)
-                for (value in values) {
-                    var link = value.trim().removeSurrounding("'").trim('"', ' ')
-                    if (link.isBlank()) continue
+        val serverRows = doc.select("#episode-servers li[data-watch]")
+        for (row in serverRows) {
+            val serverId = row.attr("data-watch").trim()
+            if (serverId.isBlank()) continue
 
-                    // Some site builds store an encoded /vid/?id= value in data-link.
-                    if (link.contains("/vid/?id=")) {
-                        val encoded = link.substringAfter("id=").substringBefore("&")
-                        link = runCatching {
-                            String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
-                        }.getOrDefault("")
-                    }
-                    if (link.startsWith("//")) link = "https:$link"
-                    if (!link.startsWith("http")) continue
-
-                    val hostMatches = serverHosts.any { host ->
-                        link.contains(host, ignoreCase = true)
-                    }
-                    val looksLikePlayer = link.contains("embed", true) ||
-                        link.contains("player", true) ||
-                        element.tagName() == "iframe"
-                    if (!hostMatches && !looksLikePlayer && !element.hasAttr("data-link") &&
-                        !element.hasAttr("data-embed")
-                    ) continue
-
-                    candidates.putIfAbsent(link, element to link)
-                }
-            }
-        }
-
-        for ((link, pair) in candidates) {
-            val element = pair.first
-            val serverName = element.attr("data-server")
-                .ifBlank { element.attr("title") }
-                .ifBlank { element.text().trim() }
-                .ifBlank {
-                    serverHosts.firstOrNull { link.contains(it, ignoreCase = true) } ?: "Server"
-                }
-            val qualityText = element.attr("data-qu")
-                .ifBlank { element.attr("data-quality") }
-                .ifBlank { element.text() }
+            val serverName = row.selectFirst(".watch-server-name")?.text()?.trim()
+                ?.ifBlank { null }
+                ?: row.selectFirst("a[aria-label]")?.attr("aria-label")
+                    ?.removePrefix("تشغيل سيرفر")?.trim()
+                ?: "Server"
+            val qualityText = row.selectFirst(".quality")?.text()?.trim().orEmpty()
             val quality = Regex("""(2160|1440|1080|720|480|360)""")
                 .find(qualityText)?.value?.toIntOrNull()
-            val serverTitle = if (quality != null) "$serverName ($quality p)" else serverName
-            scan(link, episodeUrl, serverTitle, quality, 0)
-        }
+            val title = if (qualityText.isNotBlank()) "$serverName ($qualityText)" else serverName
 
-        // Fallback for player markup whose URL is nested in a non-standard attribute.
-        if (candidates.isEmpty()) {
-            val html = doc.html().replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-            for (match in urlPattern.findAll(html)) {
-                val link = match.value.trimEnd(')', ';', ',')
-                if (serverHosts.any { link.contains(it, ignoreCase = true) }) {
-                    val serverName = serverHosts.firstOrNull { link.contains(it, ignoreCase = true) } ?: "Server"
-                    scan(link, episodeUrl, serverName, null, 0)
+            val body = FormBody.Builder()
+                .add("ep", episodeId)
+                .add("kind", "watch")
+                .add("id", serverId)
+                .build()
+            val headers = requestHeaders.newBuilder()
+                .set("Referer", episodeUrl)
+                .set("Origin", baseUrl)
+                .set("X-Requested-With", "XMLHttpRequest")
+                .set("Accept", "application/json")
+                .build()
+
+            try {
+                val request = Request.Builder()
+                    .url(endpoint)
+                    .headers(headers)
+                    .post(body)
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val payload = response.body.string()
+                    val playUrl = runCatching {
+                        org.json.JSONObject(payload).optString("play")
+                    }.getOrDefault("")
+                    if (playUrl.startsWith("https://") || playUrl.startsWith("http://")) {
+                        scan(playUrl, episodeUrl, title, quality, 0)
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // A failed host should not prevent the remaining servers from loading.
             }
         }
 
