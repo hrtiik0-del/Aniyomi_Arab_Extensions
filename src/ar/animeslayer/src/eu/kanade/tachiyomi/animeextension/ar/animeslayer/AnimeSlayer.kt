@@ -328,9 +328,9 @@ class AnimeSlayer : Source() {
             .replace("&amp;", "&")
             .replace("\\u0026", "&")
         val found = linkedSetOf<String>()
-        val mediaRegex = Regex("""https?://[^\\s"'<>]+?\\.(?:m3u8|mp4|mkv|webm)(?:\\?[^\\s"'<>]*)?""", RegexOption.IGNORE_CASE)
+        val mediaRegex = Regex("""https?://[^\s"'<>]+?\.(?:m3u8|mp4|mkv|webm)(?:\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
         mediaRegex.findAll(normalized).forEach { found += it.value.trimEnd(')', ';', ',') }
-        Regex("""(?i)(?:file|src)\\s*:\\s*["']([^"']+)["']""")
+        Regex("""(?i)(?:file|src)\s*:\s*["']([^"']+)["']""")
             .findAll(normalized)
             .forEach { match ->
                 val value = match.groupValues[1].replace("\\\\/", "/")
