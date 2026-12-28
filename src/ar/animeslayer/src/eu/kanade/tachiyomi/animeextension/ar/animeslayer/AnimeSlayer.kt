@@ -283,6 +283,12 @@ class AnimeSlayer : Source() {
         val pageUrl = hoster.hosterUrl.trim()
         if (pageUrl.isBlank()) return emptyList()
 
+        // StreamTape pages need their own token resolver; scanning the HTML for
+        // .m3u8/.mp4 alone misses the final get_video URL.
+        if (pageUrl.contains("streamtape", ignoreCase = true)) {
+            resolveStreamTape(pageUrl, hoster.hosterName)?.let { return listOf(it) }
+        }
+
         val videos = mutableListOf<Video>()
         val candidates = linkedSetOf<String>()
         if (isDirectMedia(pageUrl)) {
@@ -329,6 +335,8 @@ class AnimeSlayer : Source() {
 
         for (url in candidates.distinct()) {
             when {
+                url.contains("streamtape", ignoreCase = true) ->
+                    resolveStreamTape(url, hoster.hosterName)?.let(videos::add)
                 url.contains("mediafire.com") ->
                     resolveMediafire(url, hoster.hosterName)?.let(videos::add)
                 url.contains("playmate.to") ->
@@ -399,6 +407,47 @@ class AnimeSlayer : Source() {
     private fun packerSymbol(value: Int, radix: Int): String {
         if (value < radix) return Integer.toString(value, radix)
         return packerSymbol(value / radix, radix) + Integer.toString(value % radix, radix)
+    }
+
+    /**
+     * StreamTape keeps the final media path and token in separate HTML elements.
+     * Mirror the working extraction flow used by the AnimeSlayer Cloudstream provider.
+     */
+    private suspend fun resolveStreamTape(url: String, label: String): Video? {
+        return try {
+            val host = java.net.URI(url).host?.removePrefix("www.") ?: return null
+            val id = url.trimEnd('/').substringAfterLast('/').substringBefore('?')
+            if (id.isBlank()) return null
+
+            val page = client.get(
+                "https://$host/v/$id".toHttpUrl(),
+                Headers.headersOf("User-Agent", browserUa, "Referer", "https://$host/"),
+            ).use { it.body.string() }
+
+            val norobot = Regex(
+                """document\\.getElementById\\(['"]norobotlink['"]\\)\\.innerHTML\\s*=\\s*(.*?);""",
+                RegexOption.DOT_MATCHES_ALL,
+            ).find(page)?.groupValues?.get(1) ?: return null
+            val token = Regex("""token=([^&'"]+)""").find(norobot)?.groupValues?.get(1) ?: return null
+            val hidden = Regex("""<div id=["']ideoooolink["'][^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
+                .find(page)?.groupValues?.get(1) ?: return null
+
+            val path = "/" + hidden.replace("\\\\/", "/").substringAfter(host, "").trimStart('/')
+            if (path == "/") return null
+            val mediaUrl = "https://$host$path&token=$token&dl=1"
+            Video(
+                videoUrl = mediaUrl,
+                videoTitle = "StreamTape $label",
+                headers = Headers.headersOf(
+                    "User-Agent", browserUa,
+                    "Referer", "https://$host/",
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private suspend fun resolveMediafire(url: String, label: String): Video? {
