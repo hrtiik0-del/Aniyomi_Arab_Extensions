@@ -56,7 +56,7 @@ class Anime4Up : Source() {
     private fun Element.toAnime(): SAnime? {
         val href = attr("abs:href").ifBlank { return null }
         if (!href.startsWith(baseUrl) || !Regex("/anime/[^/]+/?").containsMatchIn(href)) return null
-        val image = selectFirst("img")?.let {
+        val image: String = selectFirst("img")?.let {
             it.attr("abs:data-src").ifBlank { it.attr("abs:data-lazy-src") }.ifBlank { it.attr("abs:src") }
         }.orEmpty()
         val title = selectFirst("h2,h3,h4,.title,.anime-title")?.text()?.trim().orEmpty()
@@ -101,13 +101,14 @@ class Anime4Up : Source() {
         val doc = document(anime.url) ?: return anime
         return anime.apply {
             doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }?.let { title = it }
-            description = doc.selectFirst(".synopsis,.story,.description,.anime-story,meta[name=description]")
-                ?.let { if (it.tagName() == "meta") it.attr("content") else it.text() }
+            val synopsis: String? = doc.selectFirst(".synopsis,.story,.description,.anime-story,meta[name=description]")
+                ?.let { element -> if (element.tagName() == "meta") element.attr("content") else element.text() }
+            description = synopsis
             genre = doc.select("a[href*='/genre/'],a[href*='/category/'],a[href*='/type/']").eachText()
                 .distinct().joinToString(", ")
-            thumbnail_url = doc.selectFirst("img[alt*=بوستر],.anime-poster img,.poster img")
-                ?.let { it.attr("abs:data-src").ifBlank { it.attr("abs:src") } }
-                ?.takeIf { it.startsWith("http") } ?: thumbnail_url
+            val poster: String? = doc.selectFirst("img[alt*=بوستر],.anime-poster img,.poster img")
+                ?.let { element -> element.attr("abs:data-src").ifBlank { element.attr("abs:src") } }
+            thumbnail_url = poster?.takeIf { it.startsWith("http") } ?: thumbnail_url
         }
     }
 
@@ -116,7 +117,7 @@ class Anime4Up : Source() {
         return doc.select("a[href*='/episode/']").mapNotNull { a ->
             val href = a.attr("abs:href").ifBlank { return@mapNotNull null }
             val label = a.text().trim().ifBlank { a.selectFirst("img")?.attr("alt").orEmpty() }
-            val number = Regex("""(?:الحلقة|حلقة|episode|ep)\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+            val number: Float = Regex("""(?:الحلقة|حلقة|episode|ep)\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
                 .find(label)?.groupValues?.get(1)?.toFloatOrNull()
                 ?: Regex("""(\d+(?:\.\d+)?)""").find(href.substringBefore("?"))?.groupValues?.get(1)?.toFloatOrNull()
                 ?: 0f
@@ -124,7 +125,8 @@ class Anime4Up : Source() {
                 url = href
                 name = label.ifBlank { "الحلقة $number" }
                 episode_number = number
-                preview_url = a.selectFirst("img")?.let { it.attr("abs:data-src").ifBlank { it.attr("abs:src") } }
+                val preview: String? = a.selectFirst("img")?.let { element -> element.attr("abs:data-src").ifBlank { element.attr("abs:src") } }
+                preview_url = preview
             }
         }.distinctBy { it.url }.sortedBy { it.episode_number }
     }
