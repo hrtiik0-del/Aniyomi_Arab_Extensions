@@ -53,14 +53,14 @@ class Anime4Up : Source() {
         null
     }
 
-    private fun Element.toAnime(): SAnime? {
+    private fun Element.firstElement(selector: String): Element? {\n        val iterator = select(selector).iterator()\n        return if (iterator.hasNext()) iterator.next() else null\n    }\n\n    private fun Element.toAnime(): SAnime? {
         val href = attr("abs:href").ifBlank { return null }
         if (!href.startsWith(baseUrl) || !Regex("/anime/[^/]+/?").containsMatchIn(href)) return null
-        val image: String = selectFirst("img")?.let {
+        val image: String = firstElement("img")?.let {
             it.attr("abs:data-src").ifBlank { it.attr("abs:data-lazy-src") }.ifBlank { it.attr("abs:src") }
         }.orEmpty()
-        val title = selectFirst("h2,h3,h4,.title,.anime-title")?.text()?.trim().orEmpty()
-            .ifBlank { selectFirst("img")?.attr("alt").orEmpty().trim() }
+        val title = firstElement("h2,h3,h4,.title,.anime-title")?.text()?.trim().orEmpty()
+            .ifBlank { firstElement("img")?.attr("alt").orEmpty().trim() }
             .ifBlank { attr("title").trim() }
         if (title.isBlank()) return null
         return SAnime.create().apply {
@@ -77,7 +77,7 @@ class Anime4Up : Source() {
         val url = if (page == 1) baseUrl else "$baseUrl/anime/page/$page/"
         val doc = document(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.animeCards()
-        val next = doc.selectFirst("a[rel=next],.next.page-numbers,a.next") != null
+        val next = doc.firstElement("a[rel=next],.next.page-numbers,a.next") != null
         return AnimesPage(items, next && items.isNotEmpty())
     }
 
@@ -85,7 +85,7 @@ class Anime4Up : Source() {
         val url = if (page == 1) baseUrl else "$baseUrl/page/$page/"
         val doc = document(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.select("a[href*='/anime/']").mapNotNull { it.toAnime() }.distinctBy { it.url }
-        val next = doc.selectFirst("a[rel=next],.next.page-numbers,a.next") != null
+        val next = doc.firstElement("a[rel=next],.next.page-numbers,a.next") != null
         return AnimesPage(items, next && items.isNotEmpty())
     }
 
@@ -93,20 +93,20 @@ class Anime4Up : Source() {
         val q = URLEncoder.encode(query.trim(), "UTF-8")
         val doc = document("$baseUrl/?s=$q&paged=$page") ?: return AnimesPage(emptyList(), false)
         val items = doc.animeCards()
-        val next = doc.selectFirst("a[rel=next],.next.page-numbers,a.next") != null
+        val next = doc.firstElement("a[rel=next],.next.page-numbers,a.next") != null
         return AnimesPage(items, next && items.isNotEmpty())
     }
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
         val doc = document(anime.url) ?: return anime
         return anime.apply {
-            doc.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }?.let { title = it }
-            val synopsis: String? = doc.selectFirst(".synopsis,.story,.description,.anime-story,meta[name=description]")
+            doc.firstElement("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }?.let { title = it }
+            val synopsis: String? = doc.firstElement(".synopsis,.story,.description,.anime-story,meta[name=description]")
                 ?.let { element -> if (element.tagName() == "meta") element.attr("content") else element.text() }
             description = synopsis
             genre = doc.select("a[href*='/genre/'],a[href*='/category/'],a[href*='/type/']").eachText()
                 .distinct().joinToString(", ")
-            val poster: String? = doc.selectFirst("img[alt*=بوستر],.anime-poster img,.poster img")
+            val poster: String? = doc.firstElement("img[alt*=بوستر],.anime-poster img,.poster img")
                 ?.let { element -> element.attr("abs:data-src").ifBlank { element.attr("abs:src") } }
             thumbnail_url = poster?.takeIf { it.startsWith("http") } ?: thumbnail_url
         }
@@ -116,7 +116,7 @@ class Anime4Up : Source() {
         val doc = document(anime.url) ?: return emptyList()
         return doc.select("a[href*='/episode/']").mapNotNull { a ->
             val href = a.attr("abs:href").ifBlank { return@mapNotNull null }
-            val label = a.text().trim().ifBlank { a.selectFirst("img")?.attr("alt").orEmpty() }
+            val label = a.text().trim().ifBlank { a.firstElement("img")?.attr("alt").orEmpty() }
             val number: Float = Regex("""(?:الحلقة|حلقة|episode|ep)\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
                 .find(label)?.groupValues?.get(1)?.toFloatOrNull()
                 ?: Regex("""(\d+(?:\.\d+)?)""").find(href.substringBefore("?"))?.groupValues?.get(1)?.toFloatOrNull()
@@ -125,7 +125,7 @@ class Anime4Up : Source() {
                 url = href
                 name = label.ifBlank { "الحلقة $number" }
                 episode_number = number
-                val preview: String? = a.selectFirst("img")?.let { element -> element.attr("abs:data-src").ifBlank { element.attr("abs:src") } }
+                val preview: String? = a.firstElement("img")?.let { element -> element.attr("abs:data-src").ifBlank { element.attr("abs:src") } }
                 preview_url = preview
             }
         }.distinctBy { it.url }.sortedBy { it.episode_number }
