@@ -251,46 +251,92 @@ class AnimeSlayer : Source() {
         runCatching { java.net.URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val f2Url = hoster.hosterUrl
-        val urls = try {
-            if (f2Url.substringBefore("?").substringBefore("#").matches(Regex("(?i).*\\.(mp4|m3u8)$"))) {
-                listOf(f2Url)
-            } else {
-                val r = client.get(f2Url.toHttpUrl(), Headers.headersOf("User-Agent", ua))
-                val parsed = kotlinx.serialization.json.Json.parseToJsonElement(r.body.string())
-                when (parsed) {
-                    is JsonArray -> parsed.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                    is JsonPrimitive -> parsed.contentOrNull?.let(::listOf) ?: emptyList()
-                    else -> emptyList()
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            emptyList()
-        }
+        val pageUrl = hoster.hosterUrl.trim()
+        if (pageUrl.isBlank()) return emptyList()
 
         val videos = mutableListOf<Video>()
-        for (url in urls) {
+        val candidates = linkedSetOf<String>()
+        if (isDirectMedia(pageUrl)) {
+            candidates += pageUrl
+        } else {
+            val body = try {
+                client.get(
+                    pageUrl.toHttpUrl(),
+                    Headers.headersOf(
+                        "User-Agent", browserUa,
+                        "Accept", "text/html,application/json,*/*",
+                        "Referer", baseUrl,
+                    ),
+                ).use { it.body.string() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                ""
+            }
+
+            candidates += parseResolverLinks(body)
+            candidates += extractEmbeddedMedia(body)
+
+            // A number of AnimeSlayer mirrors return an HTML player page, not JSON.
+            val iframeUrls = Regex("""(?i)<iframe[^>]+src=["']([^"']+)["']""")
+                .findAll(body)
+                .map { it.groupValues[1] }
+                .filter { it.startsWith("http://") || it.startsWith("https://") }
+                .take(3)
+            for (iframe in iframeUrls) {
+                try {
+                    val iframeBody = client.get(
+                        iframe.toHttpUrl(),
+                        Headers.headersOf("User-Agent", browserUa, "Referer", pageUrl),
+                    ).use { it.body.string() }
+                    candidates += extractEmbeddedMedia(iframeBody)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Continue with the other mirrors.
+                }
+            }
+        }
+
+        for (url in candidates.distinct()) {
             when {
-                url.contains("mediafire.com") -> {
-                    resolveMediafire(url, hoster.hosterName)?.let { videos.add(it) }
-                }
-
-                url.contains("playmate.to") -> {
-                    resolvePlaymate(url, hoster.hosterName)?.let { videos.add(it) }
-                }
-
-                url.endsWith(".mp4") || url.endsWith(".m3u8") -> {
+                url.contains("mediafire.com") ->
+                    resolveMediafire(url, hoster.hosterName)?.let(videos::add)
+                url.contains("playmate.to") ->
+                    resolvePlaymate(url, hoster.hosterName)?.let(videos::add)
+                isDirectMedia(url) ->
                     videos += Video(
                         videoUrl = url,
                         videoTitle = hoster.hosterName,
-                        headers = Headers.headersOf("User-Agent", ua),
+                        headers = Headers.headersOf("User-Agent", browserUa, "Referer", pageUrl),
                     )
-                }
             }
         }
-        return videos
+        return videos.distinctBy { it.videoUrl }
+    }
+
+    private val browserUa =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+    private fun isDirectMedia(url: String): Boolean =
+        url.substringBefore("?").substringBefore("#").matches(Regex("(?i).*\\.(mp4|m3u8|mkv|webm)$"))
+
+    private fun extractEmbeddedMedia(body: String): List<String> {
+        val normalized = body
+            .replace("\\\\/", "/")
+            .replace("\\/", "/")
+            .replace("&amp;", "&")
+            .replace("\\u0026", "&")
+        val found = linkedSetOf<String>()
+        val mediaRegex = Regex("""https?://[^\\s"'<>]+?\\.(?:m3u8|mp4|mkv|webm)(?:\\?[^\\s"'<>]*)?""", RegexOption.IGNORE_CASE)
+        mediaRegex.findAll(normalized).forEach { found += it.value.trimEnd(')', ';', ',') }
+        Regex("""(?i)(?:file|src)\\s*:\\s*["']([^"']+)["']""")
+            .findAll(normalized)
+            .forEach { match ->
+                val value = match.groupValues[1].replace("\\\\/", "/")
+                if (value.startsWith("http") && isDirectMedia(value)) found += value
+            }
+        return found.toList()
     }
 
     private suspend fun resolveMediafire(url: String, label: String): Video? {
