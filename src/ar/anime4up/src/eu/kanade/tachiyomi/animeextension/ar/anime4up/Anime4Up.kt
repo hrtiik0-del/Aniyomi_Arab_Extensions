@@ -215,38 +215,90 @@ class Anime4Up : Source() {
             }
         }
 
-        // ArabSeed-style extraction: read each server's data-link, label and quality.
-        val serverElements = doc.select("[data-link]")
-        for (server in serverElements) {
-            var link = server.attr("data-link").trim()
-            if (link.isBlank()) continue
-            if (link.contains("/vid/?id=")) {
-                val encoded = link.substringAfter("id=").substringBefore("&")
-                link = runCatching {
-                    String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
-                }.getOrDefault("")
-            }
-            if (link.startsWith("//")) link = "https:$link"
-            if (!link.startsWith("http")) link = absolute(link, episodeUrl)
-            if (!link.startsWith("http")) continue
+        // The host names are shared across episodes, but each episode has its own server URL/ID.
+        // Read links from the episode's own server rows instead of hard-coding sample file URLs.
+        val serverHosts = listOf(
+            "megamax.me", "mega.nz", "mediafire.com", "gofile.io", "uqload",
+            "dsvplay.com", "vikingfile.com", "workupload.com", "mp4upload.com", "voe.sx",
+        )
+        val serverElements = doc.select(
+            "[data-link], [data-url], [data-href], [data-embed], [data-src], " +
+                "a[href], iframe[src], iframe[data-src], button[onclick], [onclick]",
+        )
+        val urlPattern = Regex("""https?://[^\\s"'<>]+""", RegexOption.IGNORE_CASE)
+        val candidates = linkedMapOf<String, Pair<Element, String>>()
 
-            val serverName = server.attr("data-server").ifBlank {
-                server.attr("title").ifBlank { server.text().trim().ifBlank { "Server" } }
+        for (element in serverElements) {
+            val rawValues = listOf(
+                element.attr("data-link"),
+                element.attr("data-url"),
+                element.attr("data-href"),
+                element.attr("data-embed"),
+                element.attr("data-src"),
+                element.attr("href"),
+                element.attr("src"),
+                element.attr("onclick"),
+            ).filter { it.isNotBlank() }
+
+            for (rawValue in rawValues) {
+                val normalized = rawValue.replace("\\/", "/").replace("&amp;", "&")
+                val extracted = urlPattern.findAll(normalized).map { it.value.trimEnd(')', ';', ',') }.toList()
+                val values = if (extracted.isNotEmpty()) extracted else listOf(normalized)
+                for (value in values) {
+                    var link = value.trim().trim('"', '\\'', ' ')
+                    if (link.isBlank()) continue
+
+                    // Some site builds store an encoded /vid/?id= value in data-link.
+                    if (link.contains("/vid/?id=")) {
+                        val encoded = link.substringAfter("id=").substringBefore("&")
+                        link = runCatching {
+                            String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+                        }.getOrDefault("")
+                    }
+                    if (link.startsWith("//")) link = "https:$link"
+                    if (!link.startsWith("http")) continue
+
+                    val hostMatches = serverHosts.any { host ->
+                        link.contains(host, ignoreCase = true)
+                    }
+                    val looksLikePlayer = link.contains("embed", true) ||
+                        link.contains("player", true) ||
+                        element.tagName() == "iframe"
+                    if (!hostMatches && !looksLikePlayer && !element.hasAttr("data-link") &&
+                        !element.hasAttr("data-embed")
+                    ) continue
+
+                    candidates.putIfAbsent(link, element to link)
+                }
             }
-            val qualityText = server.attr("data-qu").ifBlank { server.attr("data-quality") }
-            val quality = Regex("""\d{3,4}""").find(qualityText)?.value?.toIntOrNull()
+        }
+
+        for ((link, pair) in candidates) {
+            val element = pair.first
+            val serverName = element.attr("data-server")
+                .ifBlank { element.attr("title") }
+                .ifBlank { element.text().trim() }
+                .ifBlank {
+                    serverHosts.firstOrNull { link.contains(it, ignoreCase = true) } ?: "Server"
+                }
+            val qualityText = element.attr("data-qu")
+                .ifBlank { element.attr("data-quality") }
+                .ifBlank { element.text() }
+            val quality = Regex("""(2160|1440|1080|720|480|360)""")
+                .find(qualityText)?.value?.toIntOrNull()
             val serverTitle = if (quality != null) "$serverName ($quality p)" else serverName
             scan(link, episodeUrl, serverTitle, quality, 0)
         }
 
-        // Fallback for pages that expose iframe or video links without data-link.
-        if (serverElements.isEmpty()) {
-            val candidates = doc.select("iframe[src],iframe[data-src],video[src],video source[src],source[src]")
-            for (element in candidates) {
-                val link = element.attr("abs:src").ifBlank {
-                    absolute(element.attr("data-src").ifBlank { element.attr("src") }, episodeUrl)
+        // Fallback for player markup whose URL is nested in a non-standard attribute.
+        if (candidates.isEmpty()) {
+            val html = doc.html().replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+            for (match in urlPattern.findAll(html)) {
+                val link = match.value.trimEnd(')', ';', ',')
+                if (serverHosts.any { link.contains(it, ignoreCase = true) }) {
+                    val serverName = serverHosts.firstOrNull { link.contains(it, ignoreCase = true) } ?: "Server"
+                    scan(link, episodeUrl, serverName, null, 0)
                 }
-                if (link.startsWith("http")) scan(link, episodeUrl, hoster.hosterName, null, 0)
             }
         }
 
