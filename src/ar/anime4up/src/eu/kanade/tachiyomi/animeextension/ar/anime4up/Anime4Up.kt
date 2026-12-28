@@ -9,6 +9,10 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import extensions.utils.Source
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
@@ -145,12 +149,12 @@ class Anime4Up : Source() {
             }
         }
         return found.map { (url, label) ->
-            Hoster(hosterUrl = url, hosterName = label, memo = mapOf("episode" to episode.url))
+            Hoster(hosterUrl = url, hosterName = label, memo = buildJsonObject { put("episode", episode.url) })
         }
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val referer = hoster.memo["episode"] ?: baseUrl
+        val referer = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: baseUrl
         val found = linkedMapOf<String, String>()
         val visited = mutableSetOf<String>()
 
