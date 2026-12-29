@@ -380,11 +380,11 @@ class Anime4Up : Source() {
                     "episode-servers", "watch-servers", "server-item", "server-button",
                     "watch-server", "server-option", "hoster-item", "player-item", "server-tab",
                 ).any { it in contextMarker } ||
-                    candidate.tagName() == "li" && candidate.parents().any { parent ->
+                    (candidate.tagName() == "li" && candidate.parents().any { parent ->
                         val marker = (parent.className() + " " + parent.id()).lowercase()
                         listOf("server-list", "servers-list", "servers-container", "hosters-list")
                             .any { it in marker }
-                    }
+                    })
             val hasServerSignal = elements.any { element ->
                 serverAttributes.any { element.hasAttr(it) }
             }
