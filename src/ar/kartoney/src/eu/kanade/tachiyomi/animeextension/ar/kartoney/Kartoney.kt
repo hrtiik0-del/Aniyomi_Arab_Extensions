@@ -142,7 +142,6 @@ class Kartoney : Source() {
                 url = href
                 name = label
                 episode_number = episodeNumber
-                date_upload = 0L
             }
         }.distinctBy { it.url }.sortedBy { it.url.substringAfterLast('/').substringBefore('/').toIntOrNull() ?: it.episode_number.toInt() }
     }
@@ -156,7 +155,7 @@ class Kartoney : Source() {
         val found = linkedMapOf<String, Pair<String, String>>()
         val visited = mutableSetOf<String>()
         val mediaPattern = Regex(
-            """https?:\\?/\\?/[^\\s"'<>]+?\\.(?:m3u8|mp4|webm)(?:\\?[^\\s"'<>]*)?""",
+            """https?://[^\\s"'<>]+?\\.(?:m3u8|mp4|webm)(?:\\?[^\\s"'<>]*)?""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -206,7 +205,7 @@ class Kartoney : Source() {
         extract(hoster.hosterUrl, baseUrl, 0)
         return found.map { (url, details) ->
             val label = details.second.ifBlank {
-                Regex("(2160|1440|1080|720|480|360)").find(url)?.value?.let { "$itp" }.orEmpty()
+                Regex("(2160|1440|1080|720|480|360)").find(url)?.value?.let { it }.orEmpty()
             }
             Video(
                 videoUrl = url,
