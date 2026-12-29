@@ -369,7 +369,7 @@ class Anime4Up : Source() {
             } catch (_: Throwable) {
                 return emptyList()
             }
-            extractPlayUrl(playPayload)
+            extractPlayUrl(playPayload, episodeUrl)
         }
         if (playUrl.isBlank()) return emptyList()
 
@@ -398,7 +398,8 @@ class Anime4Up : Source() {
             if (host.contains("megamax") || host.contains("share4max")) {
                 val mirrors = inertiaMirrorLinks(link, referer)
                 for (mirror in mirrors) scan(mirror, link, depth + 1)
-                if (mirrors.isNotEmpty()) return
+                // Keep scanning the original player page as a fallback: mirrors can be
+                // advertised but unavailable, while the iframe itself may still contain media.
             }
 
             val result = playerBody(link, referer) ?: return
@@ -465,34 +466,93 @@ class Anime4Up : Source() {
         return found.values.toList()
     }
 
-    private fun extractPlayUrl(payload: String): String {
-        val raw = runCatching {
-            val root = kotlinx.serialization.json.Json.parseToJsonElement(payload).jsonObject
-            val data = root["data"]?.jsonObject
-            listOf("play", "url", "src", "link", "embed", "iframe").firstNotNullOfOrNull { key ->
-                root[key]?.jsonPrimitive?.contentOrNull
-                    ?: data?.get(key)?.jsonPrimitive?.contentOrNull
-            }.orEmpty()
-        }.getOrDefault("")
-            .replace("\\/", "/")
-            .replace("\\u0026", "&")
+    private fun extractPlayUrl(payload: String, referer: String): String {
+        fun normalize(value: String): String = value
+            .replace("\\\\/", "/")
+            .replace("\\\\u0026", "&")
+            .replace("\\\\u003d", "=")
             .replace("&amp;", "&")
+            .replace("\\/", "/")
             .trim()
+            .trim('"', '\'')
 
-        if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("//")) {
-            return raw
+        fun fromHtml(value: String): String {
+            val fragment = Jsoup.parse(value, referer)
+            val selectors = listOf(
+                "iframe[src]", "iframe[data-src]", "iframe[data-lazy-src]", "iframe[data-url]",
+                "video[src]", "video[data-src]", "video source[src]", "source[src]",
+                "source[data-src]", "embed[src]", "[data-embed]", "[data-url]",
+            )
+            for (selector in selectors) {
+                for (element in fragment.select(selector)) {
+                    val raw = listOf(
+                        element.attr("src"), element.attr("data-src"),
+                        element.attr("data-lazy-src"), element.attr("data-url"),
+                        element.attr("data-embed"),
+                    ).firstOrNull { it.isNotBlank() } ?: continue
+                    val resolved = absolute(normalize(raw), referer)
+                    if (resolved.startsWith("http://") || resolved.startsWith("https://")) return resolved
+                }
+            }
+            return ""
         }
 
-        // Some versions respond with an HTML fragment instead of a JSON URL.
-        val fragment = Jsoup.parse(payload)
-        val source = fragment.selectFirst(
-            "iframe[src], video[src], video source[src], source[src], iframe[data-src]",
-        )
-        return source?.let {
-            it.attr("abs:src").ifBlank {
-                it.attr("src").ifBlank { it.attr("data-src") }
+        fun walkJson(element: kotlinx.serialization.json.JsonElement, depth: Int = 0): String {
+            if (depth > 8) return ""
+            return when (element) {
+                is kotlinx.serialization.json.JsonObject -> {
+                    val preferred = listOf("play", "url", "src", "link", "embed", "iframe", "player", "data")
+                    for (key in preferred) {
+                        val child = element[key] ?: continue
+                        val found = walkJson(child, depth + 1)
+                        if (found.isNotBlank()) return found
+                    }
+                    element.values.firstNotNullOfOrNull { child ->
+                        walkJson(child, depth + 1).takeIf { it.isNotBlank() }
+                    }.orEmpty()
+                }
+                is kotlinx.serialization.json.JsonArray -> element.firstNotNullOfOrNull { child ->
+                    walkJson(child, depth + 1).takeIf { it.isNotBlank() }
+                }.orEmpty()
+                is kotlinx.serialization.json.JsonPrimitive -> {
+                    if (!element.isString) return ""
+                    val value = normalize(element.content)
+                    when {
+                        value.startsWith("http://") || value.startsWith("https://") ->
+                            value
+                        value.startsWith("//") -> "https:$value"
+                        value.startsWith("{") || value.startsWith("[") ->
+                            runCatching {
+                                walkJson(kotlinx.serialization.json.Json.parseToJsonElement(value), depth + 1)
+                            }.getOrDefault("")
+                        value.contains("<iframe", true) || value.contains("<video", true) ->
+                            fromHtml(value)
+                        else -> ""
+                    }
+                }
+                else -> ""
             }
-        }?.takeIf { it.startsWith("http") || it.startsWith("//") }.orEmpty()
+        }
+
+        val normalized = normalize(payload)
+        val jsonResult = runCatching {
+            walkJson(kotlinx.serialization.json.Json.parseToJsonElement(normalized))
+        }.getOrDefault("")
+        if (jsonResult.isNotBlank()) return jsonResult
+
+        val htmlResult = fromHtml(normalized)
+        if (htmlResult.isNotBlank()) return htmlResult
+
+        // Some server responses wrap the player URL in escaped JavaScript/JSON text.
+        val candidates = Regex("""(?:(?:https?:)?//)[^\\s"'<>\\\\]+""")
+            .findAll(normalized)
+            .map { normalize(it.value) }
+        return candidates.firstOrNull { candidate ->
+            val resolved = absolute(candidate, referer)
+            resolved.startsWith("http") &&
+                (resolved.contains("embed", true) || resolved.contains("player", true) ||
+                    resolved.contains("watch", true) || resolved.contains("iframe", true))
+        }?.let { absolute(it, referer) }.orEmpty()
     }
 
     private suspend fun playerBody(url: String, referer: String): Pair<String, String>? = try {
