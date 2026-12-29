@@ -98,12 +98,35 @@ class Kartoney : Source() {
         return AnimesPage(items, hasNext && items.isNotEmpty())
     }
 
+    private fun normalizeSearch(value: String): String =
+        value.lowercase()
+            .replace(Regex("[\\u064B-\\u065F\\u0670\\u0640]"), "")
+            .replace('أ', 'ا')
+            .replace('إ', 'ا')
+            .replace('آ', 'ا')
+            .replace('ى', 'ي')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        if (query.isBlank() || page > 1) return AnimesPage(emptyList(), false)
+
+        // The current Kartoney library page indexes the complete catalogue.
+        // Search it locally instead of relying on an unverified WordPress-style ?s= route.
+        val library = load("$baseUrl/library/")
+        val allItems = library?.first?.cartoonCards().orEmpty()
+        val needle = normalizeSearch(query)
+        val matches = allItems.filter { normalizeSearch(it.title).contains(needle) }
+
+        if (matches.isNotEmpty()) return AnimesPage(matches, false)
+
+        // Fallback for any titles omitted from the public library index.
         val q = URLEncoder.encode(query.trim(), "UTF-8")
-        val result = load("$baseUrl/?s=$q&page=$page") ?: return AnimesPage(emptyList(), false)
-        val items = result.first.cartoonCards()
-        val hasNext = result.first.select("a[rel=next],.next a,a.next").isNotEmpty()
-        return AnimesPage(items, hasNext && items.isNotEmpty())
+        val fallback = load("$baseUrl/?s=$q")
+            ?: return AnimesPage(emptyList(), false)
+        val fallbackItems = fallback.first.cartoonCards()
+            .filter { normalizeSearch(it.title).contains(needle) }
+        return AnimesPage(fallbackItems, false)
     }
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
@@ -151,67 +174,137 @@ class Kartoney : Source() {
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
         listOf(Hoster(hosterUrl = episode.url, hosterName = "تشغيل مباشر"))
 
+    private fun resolvePlayerUrl(rawValue: String, pageUrl: String): String {
+        val raw = rawValue.trim()
+            .removeSurrounding("\"", "\"")
+            .removeSurrounding("'", "'")
+            .replace("&amp;", "&")
+            .replace("\\\\/", "/")
+            .replace("\\\\u0026", "&")
+        if (raw.isBlank() || raw.startsWith("javascript:", true) ||
+            raw.startsWith("data:", true) || raw.startsWith("blob:", true)) return ""
+        return runCatching {
+            val base = pageUrl.toHttpUrl()
+            when {
+                raw.startsWith("//") -> "https:$raw"
+                raw.startsWith("http://") || raw.startsWith("https://") -> raw
+                else -> base.resolve(raw)?.toString().orEmpty()
+            }
+        }.getOrDefault("")
+    }
+
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val found = linkedMapOf<String, Pair<String, String>>()
+        val found = linkedMapOf<String, String>()
         val visited = mutableSetOf<String>()
         val mediaPattern = Regex(
-            """https?://[^\s"'<>]+?\.(?:m3u8|mp4|webm)(?:\?[^\s"'<>]*)?""",
+            """(?:(?:https?:)?//)[^\\s"'<>\\\\]+?\\.(?:m3u8|mp4|webm)(?:\\?[^\\s"'<>\\\\]*)?""",
             RegexOption.IGNORE_CASE,
         )
+        val mediaExtension = Regex("""(?i)\\.(m3u8|mp4|webm)(?:\\?.*)?$""")
 
-        suspend fun extract(url: String, referer: String, depth: Int) {
-            if (depth > 3 || !visited.add(url)) return
+        suspend fun collect(rawUrl: String, referer: String, depth: Int) {
+            if (depth > 4) return
+            val url = resolvePlayerUrl(rawUrl, referer)
+            if (url.isBlank()) return
+
+            if (mediaExtension.containsMatchIn(url)) {
+                found.putIfAbsent(url, referer)
+                return
+            }
+            if (!visited.add(url)) return
+
             val page = load(url, referer) ?: return
             val doc = page.first
             val finalUrl = page.second
 
-            doc.select("video[src],video source[src],audio source[src],source[src]").forEach { node ->
-                val media = node.attr("abs:src").ifBlank { node.attr("abs:data-src") }
-                if (media.matches(Regex("(?i)^https?://.+\\.(m3u8|mp4|webm)(\\?.*)?$"))) {
-                    found.putIfAbsent(media, finalUrl to node.attr("label").ifBlank { node.attr("res") })
+            // Read native HTML5 media elements and lazy-loaded source attributes.
+            val mediaSelectors = "video, audio, source, video source, audio source"
+            for (node in doc.select(mediaSelectors)) {
+                val values = listOf(
+                    "src", "data-src", "data-hls", "data-file", "data-video",
+                    "data-url", "data-lazy-src",
+                )
+                for (key in values) {
+                    val raw = node.attr(key).trim()
+                    if (raw.isBlank()) continue
+                    val resolved = resolvePlayerUrl(raw, finalUrl)
+                    if (resolved.isBlank()) continue
+                    if (mediaExtension.containsMatchIn(resolved)) {
+                        found.putIfAbsent(resolved, finalUrl)
+                    } else if (key != "src" && depth < 4) {
+                        collect(resolved, finalUrl, depth + 1)
+                    }
                 }
             }
 
-            doc.select("iframe[src],iframe[data-src],video[data-src]").forEach { node ->
-                val child = node.attr("abs:src").ifBlank { node.attr("abs:data-src") }
-                if (child.startsWith("http") && !child.contains("doubleclick") &&
-                    !child.contains("googlesyndication") && !child.contains("googleadservices")) {
-                    extract(child, finalUrl, depth + 1)
+            // Follow embedded player frames and common lazy-player attributes.
+            val playerSelectors =
+                "iframe[src], iframe[data-src], [data-embed], [data-embed-url], " +
+                "[data-player], [data-player-url], [data-video], [data-file], " +
+                "[data-hls], [data-url], [data-src], [data-lazy-src]"
+            for (node in doc.select(playerSelectors)) {
+                val values = listOf(
+                    "src", "data-src", "data-embed", "data-embed-url", "data-player",
+                    "data-player-url", "data-video", "data-file", "data-hls",
+                    "data-url", "data-lazy-src", "data-config", "data-setup", "onclick",
+                )
+                for (key in values) {
+                    val raw = node.attr(key).trim()
+                    if (raw.isBlank()) continue
+                    val candidates = mutableListOf<String>()
+                    if (key in listOf("src", "data-src", "data-embed", "data-embed-url",
+                            "data-player", "data-player-url", "data-video", "data-file",
+                            "data-hls", "data-url", "data-lazy-src")) {
+                        candidates += raw
+                    }
+                    val normalized = raw.replace("\\\\/", "/")
+                        .replace("\\\\u0026", "&").replace("&amp;", "&")
+                    mediaPattern.findAll(normalized).forEach { candidates += it.value }
+                    for (candidate in candidates.distinct()) {
+                        val resolved = resolvePlayerUrl(candidate, finalUrl)
+                        if (resolved.isBlank()) continue
+                        if (mediaExtension.containsMatchIn(resolved)) {
+                            found.putIfAbsent(resolved, finalUrl)
+                        } else if (depth < 4 &&
+                            !resolved.contains("doubleclick", true) &&
+                            !resolved.contains("googlesyndication", true) &&
+                            !resolved.contains("googleadservices", true)) {
+                            collect(resolved, finalUrl, depth + 1)
+                        }
+                    }
                 }
             }
 
+            // Some players keep their source in inline JavaScript or JSON.
             val scripts = buildString {
                 append(doc.html())
-                doc.select("script").forEach { append("\\n").append(it.data()).append(it.html()) }
-            }.replace("\\\\/", "/").replace("\\\\u0026", "&").replace("&amp;", "&")
+                doc.select("script").forEach {
+                    append("\\n").append(it.data()).append(it.html())
+                }
+            }.replace("\\\\/", "/")
+                .replace("\\\\u0026", "&")
+                .replace("&amp;", "&")
+                .replace("\\u003A", ":")
+                .replace("\\u002F", "/")
 
             mediaPattern.findAll(scripts).forEach { match ->
-                val media = match.value.replace("\\\\/", "/").replace("\\\\u0026", "&")
-                if (media.startsWith("http")) found.putIfAbsent(media, finalUrl to "")
-            }
-
-            // Some themes store the player URL in a data attribute or JSON string.
-            doc.select("[data-src],[data-video],[data-embed],[data-player],a[href]").forEach { node ->
-                val raw = listOf("data-src", "data-video", "data-embed", "data-player", "href")
-                    .firstNotNullOfOrNull { key -> node.attr(key).takeIf { it.startsWith("http") } }
-                    ?: return@forEach
-                if ((raw.contains("embed", true) || raw.contains("player", true)) &&
-                    !raw.contains("kartoney.com/watch/")) {
-                    extract(raw, finalUrl, depth + 1)
+                val resolved = resolvePlayerUrl(match.value, finalUrl)
+                if (resolved.isNotBlank() && mediaExtension.containsMatchIn(resolved)) {
+                    found.putIfAbsent(resolved, finalUrl)
                 }
             }
         }
 
-        extract(hoster.hosterUrl, baseUrl, 0)
-        return found.map { (url, details) ->
-            val label = details.second.ifBlank {
-                Regex("(2160|1440|1080|720|480|360)").find(url)?.value?.let { it }.orEmpty()
-            }
+        collect(hoster.hosterUrl, baseUrl, 0)
+
+        return found.map { (mediaUrl, referer) ->
+            val resolution = Regex("""(2160|1440|1080|720|480|360)""")
+                .find(mediaUrl)?.value?.toIntOrNull()
             Video(
-                videoUrl = url,
-                videoTitle = if (label.isBlank()) "Kartoney" else "Kartoney $label",
-                resolution = Regex("(2160|1440|1080|720|480|360)").find(url)?.value?.toIntOrNull(),
-                headers = defaultHeaders.newBuilder().set("Referer", details.first).build(),
+                videoUrl = mediaUrl,
+                videoTitle = if (resolution == null) "Kartoney" else "Kartoney $resolution",
+                resolution = resolution,
+                headers = defaultHeaders.newBuilder().set("Referer", referer).build(),
             )
         }.distinctBy { it.videoUrl }
     }
