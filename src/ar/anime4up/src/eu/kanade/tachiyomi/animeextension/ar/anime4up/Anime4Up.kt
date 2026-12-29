@@ -186,8 +186,10 @@ class Anime4Up : Source() {
             }
 
             hosters[serverId] = Hoster(
-                hosterUrl = episode.url,
+                // Keep each server distinct and resolve it only after the user selects it.
+                hosterUrl = episode.url + "#anime4up-server-" + serverId,
                 hosterName = label,
+                lazy = true,
                 memo = buildJsonObject {
                     put("episode", episode.url)
                     put("episodeId", episodeId)
