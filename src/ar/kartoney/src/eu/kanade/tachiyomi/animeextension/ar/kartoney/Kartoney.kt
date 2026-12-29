@@ -135,8 +135,8 @@ class Kartoney : Source() {
             }.ifBlank { "حلقة" }
 
             val pathPart = href.trimEnd('/').substringAfterLast('/')
-            val numbers = Regex("\\d+").findAll(pathPart).mapNotNull { it.value.toFloatOrNull() }.toList()
-            val episodeNumber = numbers.lastOrNull() ?: Regex("\\d+").find(label)?.value?.toFloatOrNull() ?: 0f
+            val episodeNumber = Regex("(\\d+)-(\\d+)").find(pathPart)?.groupValues?.get(2)?.toFloatOrNull()
+                ?: Regex("\\d+").find(label)?.value?.toFloatOrNull() ?: 0f
 
             SEpisode.create().apply {
                 url = href
@@ -155,7 +155,7 @@ class Kartoney : Source() {
         val found = linkedMapOf<String, Pair<String, String>>()
         val visited = mutableSetOf<String>()
         val mediaPattern = Regex(
-            """https?://[^\\s"'<>]+?\\.(?:m3u8|mp4|webm)(?:\\?[^\\s"'<>]*)?""",
+            """https?://[^\s"'<>]+?\.(?:m3u8|mp4|webm)(?:\?[^\s"'<>]*)?""",
             RegexOption.IGNORE_CASE,
         )
 
