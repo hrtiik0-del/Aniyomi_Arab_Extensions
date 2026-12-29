@@ -204,10 +204,9 @@ class Kartoney : Source() {
         val mediaExtension = Regex("""(?i)\.(m3u8|mp4|webm)(?:\?.*)?$""")
 
         suspend fun collect(rawUrl: String, referer: String, depth: Int) {
-            if (depth > 4) return
+            if (depth > 2 || found.isNotEmpty()) return
             val url = resolvePlayerUrl(rawUrl, referer)
             if (url.isBlank()) return
-
             if (mediaExtension.containsMatchIn(url)) {
                 found.putIfAbsent(url, referer)
                 return
@@ -218,81 +217,55 @@ class Kartoney : Source() {
             val doc = page.first
             val finalUrl = page.second
 
-            // Read native HTML5 media elements and lazy-loaded source attributes.
-            val mediaSelectors = "video, audio, source, video source, audio source"
-            for (node in doc.select(mediaSelectors)) {
-                val values = listOf(
-                    "src", "data-src", "data-hls", "data-file", "data-video",
-                    "data-url", "data-lazy-src",
-                )
-                for (key in values) {
-                    val raw = node.attr(key).trim()
-                    if (raw.isBlank()) continue
-                    val resolved = resolvePlayerUrl(raw, finalUrl)
-                    if (resolved.isBlank()) continue
-                    if (mediaExtension.containsMatchIn(resolved)) {
-                        found.putIfAbsent(resolved, finalUrl)
-                    } else if (key != "src" && depth < 4) {
-                        collect(resolved, finalUrl, depth + 1)
-                    }
+            // Fast path: inspect actual media elements before looking at player wrappers.
+            for (node in doc.select("video[src], video source[src], source[src], video[data-src], source[data-src]")) {
+                val raw = node.attr("src").ifBlank { node.attr("data-src") }
+                val media = resolvePlayerUrl(raw, finalUrl)
+                if (mediaExtension.containsMatchIn(media)) {
+                    found.putIfAbsent(media, finalUrl)
                 }
             }
+            if (found.isNotEmpty()) return
 
-            // Follow embedded player frames and common lazy-player attributes.
-            val playerSelectors =
-                "iframe[src], iframe[data-src], [data-embed], [data-embed-url], " +
-                "[data-player], [data-player-url], [data-video], [data-file], " +
-                "[data-hls], [data-url]"
-            for (node in doc.select(playerSelectors)) {
-                val values = listOf(
-                    "src", "data-src", "data-embed", "data-embed-url", "data-player",
-                    "data-player-url", "data-video", "data-file", "data-hls",
-                    "data-url", "data-lazy-src", "data-config", "data-setup", "onclick",
-                )
-                for (key in values) {
-                    val raw = node.attr(key).trim()
-                    if (raw.isBlank()) continue
-                    val candidates = mutableListOf<String>()
-                    if (key in listOf("src", "data-src", "data-embed", "data-embed-url",
-                            "data-player", "data-player-url", "data-video", "data-file",
-                            "data-hls", "data-url", "data-lazy-src")) {
-                        candidates += raw
-                    }
-                    val normalized = raw.replace("\\\\/", "/")
-                        .replace("\\\\u0026", "&").replace("&amp;", "&")
-                    mediaPattern.findAll(normalized).forEach { candidates += it.value }
-                    for (candidate in candidates.distinct()) {
-                        val resolved = resolvePlayerUrl(candidate, finalUrl)
-                        if (resolved.isBlank()) continue
-                        if (mediaExtension.containsMatchIn(resolved)) {
-                            found.putIfAbsent(resolved, finalUrl)
-                        } else if (depth < 4 &&
-                            !resolved.contains("doubleclick", true) &&
-                            !resolved.contains("googlesyndication", true) &&
-                            !resolved.contains("googleadservices", true)) {
-                            collect(resolved, finalUrl, depth + 1)
-                        }
-                    }
-                }
-            }
-
-            // Some players keep their source in inline JavaScript or JSON.
-            val scripts = buildString {
-                append(doc.html())
+            // Search inline player configuration only after native media elements.
+            val scriptText = buildString {
                 doc.select("script").forEach {
-                    append("\\n").append(it.data()).append(it.html())
+                    append(it.data()).append('\n').append(it.html()).append('\n')
                 }
-            }.replace("\\\\/", "/")
-                .replace("\\\\u0026", "&")
+            }.replace("\\/", "/")
+                .replace("\\u0026", "&")
                 .replace("&amp;", "&")
                 .replace("\\u003A", ":")
                 .replace("\\u002F", "/")
 
-            mediaPattern.findAll(scripts).forEach { match ->
-                val resolved = resolvePlayerUrl(match.value, finalUrl)
-                if (resolved.isNotBlank() && mediaExtension.containsMatchIn(resolved)) {
-                    found.putIfAbsent(resolved, finalUrl)
+            mediaPattern.findAll(scriptText).forEach { match ->
+                val media = resolvePlayerUrl(match.value, finalUrl)
+                if (mediaExtension.containsMatchIn(media)) found.putIfAbsent(media, finalUrl)
+            }
+            if (found.isNotEmpty()) return
+
+            // Only follow actual iframe/player endpoints. Avoid crawling arbitrary data-* URLs.
+            val candidates = linkedSetOf<String>()
+            doc.select("iframe[src], iframe[data-src], video[data-src], [data-embed], [data-embed-url], [data-player-url]").forEach { node ->
+                val raw = node.attr("src")
+                    .ifBlank { node.attr("data-src") }
+                    .ifBlank { node.attr("data-embed") }
+                    .ifBlank { node.attr("data-embed-url") }
+                    .ifBlank { node.attr("data-player-url") }
+                val child = resolvePlayerUrl(raw, finalUrl)
+                if (child.isNotBlank() &&
+                    !child.contains("doubleclick", true) &&
+                    !child.contains("googlesyndication", true) &&
+                    !child.contains("googleadservices", true) &&
+                    !child.contains("facebook.com", true)) {
+                    candidates.add(child)
                 }
+            }
+
+            // A small bounded candidate set prevents long chains of unrelated player requests.
+            for (child in candidates.take(4)) {
+                collect(child, finalUrl, depth + 1)
+                if (found.isNotEmpty()) return
             }
         }
 
