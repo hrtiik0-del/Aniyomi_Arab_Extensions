@@ -64,16 +64,47 @@ class Anime4Up : Source() {
         return if (iterator.hasNext()) iterator.next() else null
     }
 
+    private fun Element.extractImageUrl(): String {
+        val scopes = mutableListOf<Element>()
+        scopes.add(this)
+        parents().take(4).forEach { scopes.add(it) }
+
+        for (scope in scopes) {
+            val candidates = if (scope.tagName() == "img" || scope.tagName() == "source") {
+                listOf(scope)
+            } else {
+                scope.select("img, picture source")
+            }
+
+            for (image in candidates) {
+                val raw = listOf(
+                    "data-src", "data-lazy-src", "data-original", "data-original-src",
+                    "data-thumb", "data-image", "data-srcset", "srcset", "src",
+                ).firstNotNullOfOrNull { key ->
+                    image.attr(key).trim().takeIf { it.isNotBlank() }
+                }.orEmpty()
+                val candidate = raw.substringBefore(",").trim().substringBefore(" ").trim()
+                val resolved = absolute(candidate)
+                if (resolved.startsWith("http")) return resolved
+            }
+
+            val background = listOf("data-bg", "data-background", "data-poster")
+                .firstNotNullOfOrNull { key -> scope.attr(key).trim().takeIf { it.isNotBlank() } }
+                .orEmpty()
+            val resolvedBackground = absolute(background)
+            if (resolvedBackground.startsWith("http")) return resolvedBackground
+        }
+        return ""
+    }
+
     private fun Element.toAnime(): SAnime? {
         val href = attr("abs:href").substringBefore("#").trim()
         if (!href.startsWith(baseUrl) || !Regex("/anime/[^/]+/?(?:$|[?#])").containsMatchIn(href)) return null
         if (href.contains("/episode/")) return null
 
         val imageElement = firstElement("img")
-        val image = imageElement?.let {
-            it.attr("abs:data-src").ifBlank { it.attr("abs:data-lazy-src") }
-                .ifBlank { it.attr("abs:data-original") }.ifBlank { it.attr("abs:src") }
-        }.orEmpty()
+        // Some catalog cards keep their poster on the surrounding card or use lazy/background attributes.
+        val image = extractImageUrl()
         val title = attr("title").trim()
             .ifBlank { firstElement("h2,h3,h4,.title,.anime-title,.anime-name")?.text()?.trim().orEmpty() }
             .ifBlank { imageElement?.attr("alt")?.trim().orEmpty() }
@@ -128,27 +159,46 @@ class Anime4Up : Source() {
             description = synopsis
             genre = doc.select("a[href*='/genre/'],a[href*='/category/'],a[href*='/type/']").eachText()
                 .distinct().joinToString(", ")
-            val poster: String? = doc.firstElement("img[alt*=بوستر],.anime-poster img,.poster img")
-                ?.let { element -> element.attr("abs:data-src").ifBlank { element.attr("abs:src") } }
-            thumbnail_url = poster?.takeIf { it.startsWith("http") } ?: thumbnail_url
+            val poster = doc.selectFirst(
+                "meta[property=og:image],meta[name=twitter:image],.anime-poster img,.poster img," +
+                    "img[alt*=بوستر],.anime-info img,img.wp-post-image,article img,figure img",
+            )?.let { element ->
+                if (element.tagName() == "meta") absolute(element.attr("content"))
+                else element.extractImageUrl()
+            }?.takeIf { it.startsWith("http") }
+            thumbnail_url = poster ?: thumbnail_url
         }
     }
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         val doc = document(anime.url) ?: return emptyList()
         return doc.select("a[href*='/episode/']").mapNotNull { a ->
-            val href = a.attr("abs:href").ifBlank { return@mapNotNull null }
-            val label = a.text().trim().ifBlank { a.firstElement("img")?.attr("alt").orEmpty() }
-            val number: Float = Regex("""(?:الحلقة|حلقة|episode|ep)\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+            val href = a.attr("abs:href").trim()
+            if (href.isBlank() || !href.startsWith("$baseUrl/episode/")) return@mapNotNull null
+            val cleanUrl = href.substringBefore("?").substringBefore("#")
+            val label = a.text().replace(Regex("""\\s+"""), " ").trim()
+            // Ignore promotional links occasionally placed among the episode cards.
+            if (label.contains("مشاهدة وتحميل الآن", true) ||
+                label.contains("شاهد الآن", true) ||
+                label.contains("تحميل الآن", true)
+            ) return@mapNotNull null
+
+            val number = Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9]{0,8}(\\d+(?:\\.\\d+)?)""", RegexOption.IGNORE_CASE)
                 .find(label)?.groupValues?.get(1)?.toFloatOrNull()
-                ?: Regex("""(\d+(?:\.\d+)?)""").find(href.substringBefore("?"))?.groupValues?.get(1)?.toFloatOrNull()
-                ?: 0f
+                ?: Regex("""(?:episode|ep)[^0-9]{0,8}(\\d+(?:\\.\\d+)?)""", RegexOption.IGNORE_CASE)
+                    .find(cleanUrl)?.groupValues?.get(1)?.toFloatOrNull()
+                ?: Regex("""(\\d+(?:\\.\\d+)?)""").find(cleanUrl.substringAfterLast("/"))?.groupValues?.get(1)?.toFloatOrNull()
+                ?: return@mapNotNull null
+
+            val episodeName = if (label.isBlank() || label.length > 70 ||
+                !Regex("""(الحلقة|حلقة|episode|ep)""", RegexOption.IGNORE_CASE).containsMatchIn(label)
+            ) "الحلقة $number" else label
+
             SEpisode.create().apply {
-                url = href
-                name = label.ifBlank { "الحلقة $number" }
+                url = cleanUrl
+                name = episodeName
                 episode_number = number
-                val preview: String? = a.firstElement("img")?.let { element -> element.attr("abs:data-src").ifBlank { element.attr("abs:src") } }
-                preview_url = preview
+                preview_url = a.extractImageUrl().takeIf { it.startsWith("http") }
             }
         }.distinctBy { it.url }.sortedBy { it.episode_number }
     }
