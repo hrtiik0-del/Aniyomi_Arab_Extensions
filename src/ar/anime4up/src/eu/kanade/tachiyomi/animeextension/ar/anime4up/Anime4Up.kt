@@ -231,7 +231,7 @@ class Anime4Up : Source() {
     private fun Document.sectionAnimeCards(headingPattern: Regex): List<SAnime> {
         val heading = select("h1,h2,h3,h4,h5,h6")
             .firstOrNull { element ->
-                val text = element.text().replace(Regex("""\\s+"""), " ").trim()
+                val text = element.text().replace(Regex("""\s+"""), " ").trim()
                 headingPattern.matches(text)
             } ?: return emptyList()
 
@@ -246,14 +246,14 @@ class Anime4Up : Source() {
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (page > 1) return AnimesPage(emptyList(), false)
         val doc = document(baseUrl) ?: return AnimesPage(emptyList(), false)
-        val items = doc.sectionAnimeCards(Regex("""الأنميات\\s+المثبتة"""))
+        val items = doc.sectionAnimeCards(Regex("""الأنميات\s+المثبتة"""))
         return AnimesPage(items, false)
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         if (page > 1) return AnimesPage(emptyList(), false)
         val doc = document(baseUrl) ?: return AnimesPage(emptyList(), false)
-        val items = doc.sectionAnimeCards(Regex("""أحدث\\s+الأنميات"""))
+        val items = doc.sectionAnimeCards(Regex("""أحدث\s+الأنميات"""))
         return AnimesPage(items, false)
     }
 
