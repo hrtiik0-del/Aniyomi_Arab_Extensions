@@ -74,7 +74,7 @@ class Anime4Up : Source() {
             if (raw.isBlank()) return ""
             val cssUrl = Regex("""url\(['"]?(.*?)['"]?\)""", RegexOption.IGNORE_CASE)
                 .find(raw)?.groupValues?.get(1)
-            val candidates = if (raw.contains(",") && !raw.startsWith("http")) {
+            val candidates = if (raw.contains(",") && !raw.startsWith("data:")) {
                 raw.split(",").map { it.trim().substringBefore(" ").trim() }
             } else {
                 listOf(cssUrl ?: raw)
