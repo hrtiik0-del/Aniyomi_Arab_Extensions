@@ -356,22 +356,35 @@ class Anime4Up : Source() {
             } else {
                 candidate.selectFirst(serverAttributeSelector) ?: candidate
             }
-            val row = candidate.parents().firstOrNull { parent ->
-                val marker = (parent.className() + " " + parent.id()).lowercase()
-                parent.tagName() == "li" ||
-                    listOf("server", "hoster", "player", "episode-servers", "watch-servers")
-                        .any { it in marker }
+            val row = (listOf(candidate) + candidate.parents().take(6)).firstOrNull { element ->
+                val marker = (element.className() + " " + element.id()).lowercase()
+                val isContainer = listOf(
+                    "server-list", "servers-list", "servers-container", "hosters-list",
+                    "players-list", "episode-servers",
+                ).any { it in marker } && element.tagName() != "li"
+                val isServerItem = listOf(
+                    "server-item", "server-button", "watch-server", "server-option",
+                    "hoster-item", "player-item", "server-tab",
+                ).any { it in marker }
+                !isContainer && (element.tagName() == "li" || isServerItem)
             } ?: candidate
             val elements = (
                 listOf(serverNode, candidate, row) +
                     row.select("$serverAttributeSelector, a[href], iframe[src], button, [onclick]")
                 ).distinct()
-            val contextMarker = (
-                elements + candidate.parents().take(5)
-                ).joinToString(" ") { it.className() + " " + it.id() }.lowercase()
-            val inServerContext = listOf(
-                "server", "hoster", "player", "episode-servers", "watch-servers",
-            ).any { it in contextMarker }
+            val contextElements = elements + candidate.parents().take(6)
+            val contextMarker = contextElements
+                .joinToString(" ") { it.className() + " " + it.id() }.lowercase()
+            val inServerContext =
+                listOf(
+                    "episode-servers", "watch-servers", "server-item", "server-button",
+                    "watch-server", "server-option", "hoster-item", "player-item", "server-tab",
+                ).any { it in contextMarker } ||
+                    candidate.tagName() == "li" && candidate.parents().any { parent ->
+                        val marker = (parent.className() + " " + parent.id()).lowercase()
+                        listOf("server-list", "servers-list", "servers-container", "hosters-list")
+                            .any { it in marker }
+                    }
             val hasServerSignal = elements.any { element ->
                 serverAttributes.any { element.hasAttr(it) }
             }
@@ -414,25 +427,32 @@ class Anime4Up : Source() {
                 }
             }.orEmpty()
 
-            val idValues = elements.flatMap { element ->
-                listOf("data-watch", "data-server-id", "data-server", "data-id", "data-value", "value")
-                    .mapNotNull { key ->
-                        element.attr(key).trim().takeIf {
-                            it.isNotBlank() && !it.startsWith("http", true) &&
-                                !it.startsWith("//") && !it.startsWith("/")
-                        }
+            fun isIdValue(raw: String): Boolean =
+                raw.isNotBlank() && !raw.startsWith("http", true) &&
+                    !raw.startsWith("//") && !raw.startsWith("/") &&
+                    raw.matches(Regex("""[A-Za-z0-9_-]{2,80}"""))
+
+            // Prefer explicit identifier attributes. data-server is a fallback because
+            // some templates use it as a display name rather than an AJAX key.
+            val explicitId = elements.firstNotNullOfOrNull { element ->
+                listOf("data-watch", "data-server-id", "data-id", "data-value", "value")
+                    .firstNotNullOfOrNull { key ->
+                        element.attr(key).trim().takeIf(::isIdValue)
                     }
+            }
+            val genericServerId = elements.firstNotNullOfOrNull { element ->
+                element.attr("data-server").trim().takeIf(::isIdValue)
             }
             val onclickId = elements.asSequence()
                 .map { it.attr("onclick") }
                 .filter { it.isNotBlank() }
                 .flatMap { raw -> idPatterns.asSequence().mapNotNull { it.find(raw)?.groupValues?.get(1) } }
-                .firstOrNull()
+                .firstOrNull(::isIdValue)
             val elementId = elements.asSequence()
                 .map { it.id() }
                 .mapNotNull { Regex("""(?:server|hoster|watch)[_-]([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1) }
                 .firstOrNull()
-            val serverId = (idValues.firstOrNull() ?: onclickId ?: elementId).orEmpty()
+            val serverId = (explicitId ?: genericServerId ?: onclickId ?: elementId).orEmpty()
 
             val rawName = row.selectFirst(
                 ".watch-server-name, .server-name, .server, .watch-name, [data-server-name], [data-server]",
