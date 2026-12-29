@@ -195,14 +195,21 @@ class Anime4Up : Source() {
             description = synopsis
             genre = doc.select("a[href*='/genre/'],a[href*='/category/'],a[href*='/type/']").eachText()
                 .distinct().joinToString(", ")
-            val poster = doc.select(
-                "meta[property=og:image],meta[name=twitter:image],.anime-poster,.poster,.anime-info," +
-                    ".anime-poster img,.poster img,img[alt*=بوستر],.anime-info img,img.wp-post-image,article img,figure img",
-            ).mapNotNull { element ->
-                val image = if (element.tagName() == "meta") absolute(element.attr("content"))
-                    else element.extractImageUrl()
-                image.takeIf { it.startsWith("http") && !isPlaceholderImage(it) }
-            }.firstOrNull()
+            // Prefer the actual anime artwork in the page content. The site's og:image
+            // and broad .anime-info container can point to the Anime4Up logo/ad instead.
+            val posterSelectors = listOf(
+                ".anime-poster img", ".poster img", ".anime-cover img", ".anime-thumbnail img",
+                "img.wp-post-image", "img[alt*=بوستر]", "img[alt*=Tokyo]", "article img", "figure img",
+                ".anime-poster", ".poster", "meta[name=twitter:image]", "meta[property=og:image]",
+            )
+            val poster = posterSelectors.asSequence()
+                .flatMap { selector -> doc.select(selector).asSequence() }
+                .distinct()
+                .mapNotNull { element ->
+                    val image = if (element.tagName() == "meta") absolute(element.attr("content"))
+                        else element.extractImageUrl()
+                    image.takeIf { it.startsWith("http") && !isPlaceholderImage(it) }
+                }.firstOrNull()
             thumbnail_url = poster ?: thumbnail_url
         }
     }
