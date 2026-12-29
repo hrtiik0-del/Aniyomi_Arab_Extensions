@@ -75,7 +75,7 @@ class Anime4Up : Source() {
     private fun Element.extractImageUrl(): String {
         val scopes = mutableListOf<Element>()
         scopes.add(this)
-        parents().take(4).forEach { scopes.add(it) }
+        parents().take(8).forEach { scopes.add(it) }
 
         fun resolveImage(rawValue: String): String {
             val raw = rawValue.trim()
@@ -115,7 +115,8 @@ class Anime4Up : Source() {
             candidates.addAll(
                 scope.select(
                     "img, picture source, [data-poster], [data-poster-url], [data-image], " +
-                        "[data-image-url], [data-bg], [data-background], [style*=background]",
+                        "[data-image-url], [data-bg], [data-background], [data-bgset], " +
+                        "[data-src], [data-lazy-src], [data-original], [style*=background]",
                 ),
             )
             for (image in candidates.distinct()) {
@@ -244,6 +245,10 @@ class Anime4Up : Source() {
         val doc = document(episode.url) ?: return emptyList()
         val episodeId = Regex("""postid-(\d+)""").find(doc.body().className())?.groupValues?.get(1)
             ?: Regex("""postid-(\d+)""").find(doc.html())?.groupValues?.get(1)
+            ?: Regex("""(?:post|episode)[-_]?(?:id)?[-_=: ]+(\d+)""", RegexOption.IGNORE_CASE)
+                .find(doc.selectFirst("[id*=post-], [id*=episode-]")?.id().orEmpty())?.groupValues?.get(1)
+            ?: doc.selectFirst("input[name=post_id], input[name=episode_id]")?.attr("value")
+                ?.takeIf { it.matches(Regex("""\d+""")) }
 
         // Anime4Up has used data-ep-url on server anchors as well as data-watch IDs.
         // Prefer the concrete player URL when it is present; use the AJAX route only for IDs.
@@ -300,7 +305,7 @@ class Anime4Up : Source() {
                 Hoster(
                     hosterUrl = episode.url + "#anime4up-server-" + serverId,
                     hosterName = label,
-                    lazy = true,
+                    // Keep the server list visible immediately; resolve only the selected server after a tap.
                     memo = buildJsonObject {
                         put("episode", episode.url)
                         put("episodeId", episodeId)
