@@ -218,13 +218,13 @@ class OhLive : Source() {
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val memo = hoster.memo
+        val memoHeaders = memo["headers"] as? JsonObject
+        val hasUserAgent = memoHeaders?.keys?.any { it.equals("User-Agent", true) } == true
         val headers = Headers.Builder().apply {
-            (memo["headers"] as? JsonObject)?.forEach { (key, value) ->
+            memoHeaders?.forEach { (key, value) ->
                 (value as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.let { add(key, it) }
             }
-            if (names().none { it.equals("User-Agent", true) }) {
-                add("User-Agent", "okhttp/5.1.0")
-            }
+            if (!hasUserAgent) add("User-Agent", "okhttp/5.1.0")
         }.build()
         val url = hoster.hosterUrl
         val resolution = Regex("(2160|1440|1080|720|480|360)").find(hoster.hosterName)?.value?.toIntOrNull()
