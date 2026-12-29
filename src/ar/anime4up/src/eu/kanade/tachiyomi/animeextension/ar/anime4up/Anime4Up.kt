@@ -548,6 +548,26 @@ class Anime4Up : Source() {
         return hosters.values.toList()
     }
 
+    // VnxPlayer (Anime4Up2) keeps its signed HLS URL in JavaScript rather
+    // than exposing a conventional .m3u8 URL. Extract it from each fresh page.
+    private fun extractVnxStreamUrl(html: String, pageUrl: String): String {
+        if (!html.contains("VnxPlayer", ignoreCase = true)) return ""
+        val patterns = listOf(
+            Regex("""(?:let|var|const)\s+streamUrl\s*=\s*["']([^"'\r\n]+)["']""", RegexOption.IGNORE_CASE),
+            Regex("""["']streamUrl["']\s*:\s*["']([^"'\r\n]+)["']""", RegexOption.IGNORE_CASE),
+        )
+        val raw = patterns.firstNotNullOfOrNull { it.find(html)?.groupValues?.get(1) }.orEmpty()
+        if (raw.isBlank()) return ""
+        val normalized = raw.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&").trim()
+        val resolved = absolute(normalized, pageUrl)
+        val parsed = runCatching { resolved.toHttpUrl() }.getOrNull() ?: return ""
+        // Signed CDN tokens are short-lived; never hardcode or cache them.
+        return resolved.takeIf {
+            (parsed.scheme == "https" || parsed.scheme == "http") &&
+                parsed.queryParameter("token").orEmpty().isNotBlank()
+        }.orEmpty()
+    }
+
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val episodeUrl = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: baseUrl
         val directUrl = hoster.memo["directUrl"]?.jsonPrimitive?.contentOrNull
@@ -628,6 +648,24 @@ class Anime4Up : Source() {
             val html = result.first
             val finalUrl = result.second
             val unpacked = unpackPackedJs(html).orEmpty()
+            val vnxStream = extractVnxStreamUrl(html, finalUrl)
+            if (vnxStream.isNotBlank()) {
+                found.putIfAbsent(
+                    vnxStream,
+                    Video(
+                        videoUrl = vnxStream,
+                        videoTitle = title,
+                        preferred = true,
+                        resolution = quality,
+                        headers = requestHeaders.newBuilder()
+                            .set("Referer", finalUrl)
+                            .set("Origin", baseUrl)
+                            .build(),
+                    ),
+                )
+                return
+            }
+
             val content = (html + "\n" + unpacked)
                 .replace("\\/", "/")
                 .replace("\\u0026", "&")
