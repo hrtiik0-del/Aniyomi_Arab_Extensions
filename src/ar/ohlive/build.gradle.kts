@@ -7,7 +7,7 @@ plugins {
 extension {
     name = "OhLIVE"
     qname = "OhLive"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.SAFE
 }
 
