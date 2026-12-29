@@ -14,7 +14,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.get
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -36,9 +35,11 @@ class OhLive : Source() {
     @Volatile private var activeBase = baseUrl
     private val requestHeaders = Headers.headersOf("User-Agent", "okhttp/5.1.0")
 
+    private fun JsonElement?.field(key: String): JsonElement? = (this as? JsonObject)?.get(key)
+
     private fun JsonElement?.str(vararg keys: String): String? {
         var value = this ?: return null
-        for (key in keys) value = (value as? JsonObject)?.get(key) ?: return null
+        for (key in keys) value = value.field(key) ?: return null
         return value.jsonPrimitive.contentOrNull
     }
 
@@ -142,19 +143,19 @@ class OhLive : Source() {
                 ?: return null
             else buildJsonObject { put("url", text) }
         }
-        val url = info["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val url = (info["url"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim().orEmpty()
             .let { if (it.startsWith("//")) "https:$it" else it }
         if (!url.startsWith("http://") && !url.startsWith("https://")) return null
         val headers = linkedMapOf<String, String>()
         (info["headers"] as? JsonObject)?.forEach { (key, value) ->
-            value.jsonPrimitive.contentOrNull?.let { headers[key] = it }
+            (value as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.let { headers[key] = it }
         }
-        val agent = info["agent"]?.jsonPrimitive?.contentOrNull
+        val agent = (info["agent"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
         if (headers.keys.none { it.equals("User-Agent", true) } && !agent.isNullOrBlank() && agent != "advanced") {
             headers["User-Agent"] = agent
         }
         headers.keys.removeAll { it.lowercase() in setOf("host", "connection", "accept-encoding", "range") }
-        return Stream(label, url, headers, info["mediatype"]?.jsonPrimitive?.contentOrNull)
+        return Stream(label, url, headers, (info["mediatype"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull)
     }
 
     private suspend fun fetchStreams(id: String): List<Stream> {
@@ -162,8 +163,8 @@ class OhLive : Source() {
         val directBody = fetch("/stream?id_live=$encoded")
         val direct = directBody?.let(::parseArray).orEmpty().mapNotNull { item ->
             val label = item.str("name") ?: item.str("data", "name") ?: "سيرفر"
-            streamInfo(item["data"]?.let { data ->
-                val raw = data["url"]
+            streamInfo(item.field("data")?.let { data ->
+                val raw = data.field("url")
                 if (raw == null) null else {
                     val text = raw.jsonPrimitive.contentOrNull ?: return@let raw
                     if (text.trim().startsWith("{")) runCatching { Json.parseToJsonElement(text) }.getOrNull() else raw
@@ -174,7 +175,7 @@ class OhLive : Source() {
 
         val fallback = fetch("/live_id/$encoded") ?: return emptyList()
         val root = runCatching { Json.parseToJsonElement(fallback) }.getOrNull() ?: return emptyList()
-        val streams = (root as? JsonObject)?.get("streams") as? JsonArray
+        val streams = root.field("streams") as? JsonArray
         if (streams != null) {
             val parsed = streams.mapNotNull { item ->
                 val label = item.str("server_name") ?: "سيرفر"
@@ -182,7 +183,7 @@ class OhLive : Source() {
             }
             if (parsed.isNotEmpty()) return parsed
         }
-        val data = (root as? JsonObject)?.get("data") ?: return emptyList()
+        val data = root.field("data") ?: return emptyList()
         return listOfNotNull(streamInfo(data, data.str("name") ?: "سيرفر"))
     }
 
@@ -204,12 +205,11 @@ class OhLive : Source() {
         val memo = hoster.memo
         val headers = Headers.Builder().apply {
             (memo["headers"] as? JsonObject)?.forEach { (key, value) ->
-                value.jsonPrimitive.contentOrNull?.let { add(key, it) }
+                (value as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.let { add(key, it) }
             }
             if (memo["headers"] == null) add("User-Agent", "okhttp/5.1.0")
             set("Referer", baseUrl)
         }.build()
-        val type = memo["mediatype"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
         val url = hoster.hosterUrl
         val resolution = Regex("(2160|1440|1080|720|480|360)").find(hoster.hosterName)?.value?.toIntOrNull()
         return listOf(
