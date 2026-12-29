@@ -211,7 +211,7 @@ class Kartoney : Source() {
                 videoUrl = url,
                 videoTitle = if (label.isBlank()) "Kartoney" else "Kartoney $label",
                 resolution = Regex("(2160|1440|1080|720|480|360)").find(url)?.value?.toIntOrNull(),
-                defaultHeaders = defaultHeaders.newBuilder().set("Referer", details.first).build(),
+                headers = defaultHeaders.newBuilder().set("Referer", details.first).build(),
             )
         }.distinctBy { it.videoUrl }
     }
