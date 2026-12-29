@@ -27,6 +27,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
+import java.net.URLDecoder
 
 class Anime4Up : Source() {
     override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
@@ -301,46 +302,60 @@ class Anime4Up : Source() {
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         val doc = document(anime.url) ?: return emptyList()
-        val actionText = Regex("""مشاهدة\s*(?:و|&amp;)?\s*تحميل(?:\s+الآن)?|شاهد\s+الآن|تحميل\s+الآن""", RegexOption.IGNORE_CASE)
-        val episodeToken = Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9]{0,8}(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+        val actionText = Regex("""مشاهدة\\s*(?:و|&amp;)?\\s*تحميل(?:\\s+الآن)?|شاهد\\s+الآن|تحميل\\s+الآن""", RegexOption.IGNORE_CASE)
+        val episodeToken = Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9٠-٩۰-۹]{0,12}([0-9٠-٩۰-۹]+(?:[.,٫][0-9٠-٩۰-۹]+)?)""", RegexOption.IGNORE_CASE)
 
-        return doc.select("a[href*='/episode/'], a[data-href*='/episode/'], a[data-url*='/episode/']")
-            .mapNotNull { a ->
-                val href = a.attr("abs:href").trim()
-                    .ifBlank { absolute(a.attr("data-href").ifBlank { a.attr("data-url") }, anime.url) }
-                if (href.isBlank() || !href.startsWith("$baseUrl/episode/")) return@mapNotNull null
-                val cleanUrl = href.substringBefore("?").substringBefore("#")
-                val label = a.text().replace(Regex("""\s+"""), " ").trim()
-                val titleText = a.attr("title") + " " + a.attr("aria-label")
-                val hasEpisodeNumber = episodeToken.containsMatchIn(label) || episodeToken.containsMatchIn(cleanUrl)
+        fun normalizeDigits(value: String): String = value
+            .replace(Regex("[٠-٩]")) { (it.value[0].code - '٠'.code).toString() }
+            .replace(Regex("[۰-۹]")) { (it.value[0].code - '۰'.code).toString() }
 
-                // Anime pages may contain a promotional button that points to an episode.
-                // Do not turn that button caption into a separate "مشاهدة وتحميل" row.
-                if (actionText.containsMatchIn(label) && !hasEpisodeNumber) return@mapNotNull null
+        fun decoded(value: String): String = runCatching {
+            URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+        }.getOrDefault(value)
 
-                val number = episodeToken.find(label)?.groupValues?.get(1)?.toFloatOrNull()
-                    ?: episodeToken.find(cleanUrl)?.groupValues?.get(1)?.toFloatOrNull()
-                    ?: return@mapNotNull null
+        return doc.select(
+            "a[href*='/episode/'], a[data-href*='/episode/'], a[data-url*='/episode/'], " +
+                "[data-episode-url], [data-episode-link]"
+        ).mapNotNull { a ->
+            val rawHref = listOf(
+                a.attr("abs:href"), a.attr("data-href"), a.attr("data-url"),
+                a.attr("data-episode-url"), a.attr("data-episode-link"),
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val href = absolute(rawHref, anime.url).trim()
+            if (href.isBlank()) return@mapNotNull null
 
-                val cleanLabel = (label + " " + titleText)
-                    .replace(actionText, " ")
-                    .replace(Regex("""\s+"""), " ")
-                    .trim()
-                val episodeName = if (cleanLabel.isBlank() || cleanLabel.length > 70 ||
-                    !episodeToken.containsMatchIn(cleanLabel)
-                ) "الحلقة $number" else cleanLabel
+            val parsed = runCatching { href.toHttpUrl() }.getOrNull() ?: return@mapNotNull null
+            val siteHost = runCatching { baseUrl.toHttpUrl().host }.getOrNull()
+            if (parsed.host != siteHost || !parsed.encodedPath.contains("/episode/")) return@mapNotNull null
 
-                SEpisode.create().apply {
-                    url = cleanUrl
-                    name = episodeName
-                    episode_number = number
-                    preview_url = a.extractImageUrl().takeIf { it.startsWith("http") }
-                }
+            val cleanUrl = parsed.newBuilder().query(null).fragment(null).build().toString()
+            val label = (a.text() + " " + a.attr("title") + " " + a.attr("aria-label"))
+                .replace(Regex("""\\s+"""), " ").trim()
+            val searchable = normalizeDigits(decoded(label + " " + cleanUrl))
+            if (actionText.containsMatchIn(searchable) && !episodeToken.containsMatchIn(searchable)) {
+                return@mapNotNull null
             }
-            .distinctBy { it.url }
-            .sortedBy { it.episode_number }
-    }
 
+            val numberText = episodeToken.find(searchable)?.groupValues?.get(1)
+                ?: return@mapNotNull null
+            val number = numberText.replace(',', '.').replace('٫', '.').toFloatOrNull()
+                ?: return@mapNotNull null
+
+            val cleanLabel = label.replace(actionText, " ").trim()
+            val episodeName = if (cleanLabel.isBlank() || cleanLabel.length > 70 ||
+                !episodeToken.containsMatchIn(normalizeDigits(decoded(cleanLabel)))
+            ) "الحلقة $number" else cleanLabel
+
+            SEpisode.create().apply {
+                url = cleanUrl
+                name = episodeName
+                episode_number = number
+                preview_url = a.extractImageUrl().takeIf { it.startsWith("http") }
+            }
+        }
+            .distinctBy { it.url }
+            .sortedWith(compareBy<SEpisode> { it.episode_number }.thenBy { it.url })
+    }
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val doc = document(episode.url) ?: return emptyList()
         val episodeId = doc.extractEpisodeId()
