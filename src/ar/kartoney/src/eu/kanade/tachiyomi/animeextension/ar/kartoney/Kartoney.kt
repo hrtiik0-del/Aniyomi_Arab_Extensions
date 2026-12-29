@@ -57,18 +57,19 @@ class Kartoney : Source() {
         if (!href.startsWith(baseUrl) || !href.substringAfter(baseUrl).substringBefore("?")
                 .trimEnd('/').matches(Regex("^/cartoon/[^/]+$"))) return null
 
-        val image = selectFirst("img") ?: return null
-        val thumbnail = image.attr("abs:data-src")
-            .ifBlank { image.attr("abs:data-lazy-src") }
-            .ifBlank { image.attr("abs:data-original") }
-            .ifBlank { image.attr("abs:src") }
-            .ifBlank { image.attr("abs:srcset").substringBefore(" ") }
+        val image = selectFirst("img")
+        val thumbnail = image?.attr("abs:data-src").orEmpty()
+            .ifBlank { image?.attr("abs:data-lazy-src").orEmpty() }
+            .ifBlank { image?.attr("abs:data-original").orEmpty() }
+            .ifBlank { image?.attr("abs:src").orEmpty() }
+            .ifBlank { image?.attr("abs:srcset")?.substringBefore(" ").orEmpty() }
             .takeIf { it.startsWith("http") }.orEmpty()
 
-        val title = selectFirst("h2,h3,h4,.title,.cartoon-title")?.text()?.trim()
+        val title = selectFirst("h1,h2,h3,h4,.title,.cartoon-title,.card-title")?.text()?.trim()
             .orEmpty()
-            .ifBlank { image.attr("alt").trim() }
+            .ifBlank { image?.attr("alt").orEmpty().trim() }
             .ifBlank { attr("title").trim() }
+            .ifBlank { text().trim() }
         if (title.isBlank()) return null
 
         return SAnime.create().apply {
@@ -197,10 +198,10 @@ class Kartoney : Source() {
         val found = linkedMapOf<String, String>()
         val visited = mutableSetOf<String>()
         val mediaPattern = Regex(
-            """(?:(?:https?:)?//)[^\\s"'<>\\\\]+?\\.(?:m3u8|mp4|webm)(?:\\?[^\\s"'<>\\\\]*)?""",
+            """(?:(?:https?:)?//)[^\s"'<>\\]+?\.(?:m3u8|mp4|webm)(?:\?[^\s"'<>\\]*)?""",
             RegexOption.IGNORE_CASE,
         )
-        val mediaExtension = Regex("""(?i)\\.(m3u8|mp4|webm)(?:\\?.*)?$""")
+        val mediaExtension = Regex("""(?i)\.(m3u8|mp4|webm)(?:\?.*)?$""")
 
         suspend fun collect(rawUrl: String, referer: String, depth: Int) {
             if (depth > 4) return
@@ -241,7 +242,7 @@ class Kartoney : Source() {
             val playerSelectors =
                 "iframe[src], iframe[data-src], [data-embed], [data-embed-url], " +
                 "[data-player], [data-player-url], [data-video], [data-file], " +
-                "[data-hls], [data-url], [data-src], [data-lazy-src]"
+                "[data-hls], [data-url]"
             for (node in doc.select(playerSelectors)) {
                 val values = listOf(
                     "src", "data-src", "data-embed", "data-embed-url", "data-player",
