@@ -159,13 +159,14 @@ class Anime4Up : Source() {
             description = synopsis
             genre = doc.select("a[href*='/genre/'],a[href*='/category/'],a[href*='/type/']").eachText()
                 .distinct().joinToString(", ")
-            val poster = doc.selectFirst(
+            val poster = doc.select(
                 "meta[property=og:image],meta[name=twitter:image],.anime-poster img,.poster img," +
                     "img[alt*=بوستر],.anime-info img,img.wp-post-image,article img,figure img",
-            )?.let { element ->
-                if (element.tagName() == "meta") absolute(element.attr("content"))
-                else element.extractImageUrl()
-            }?.takeIf { it.startsWith("http") }
+            ).firstNotNullOfOrNull { element ->
+                val image = if (element.tagName() == "meta") absolute(element.attr("content"))
+                    else element.extractImageUrl()
+                image.takeIf { it.startsWith("http") }
+            }
             thumbnail_url = poster ?: thumbnail_url
         }
     }
@@ -176,18 +177,18 @@ class Anime4Up : Source() {
             val href = a.attr("abs:href").trim()
             if (href.isBlank() || !href.startsWith("$baseUrl/episode/")) return@mapNotNull null
             val cleanUrl = href.substringBefore("?").substringBefore("#")
-            val label = a.text().replace(Regex("""\\s+"""), " ").trim()
+            val label = a.text().replace(Regex("""\s+"""), " ").trim()
             // Ignore promotional links occasionally placed among the episode cards.
             if (label.contains("مشاهدة وتحميل الآن", true) ||
                 label.contains("شاهد الآن", true) ||
                 label.contains("تحميل الآن", true)
             ) return@mapNotNull null
 
-            val number = Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9]{0,8}(\\d+(?:\\.\\d+)?)""", RegexOption.IGNORE_CASE)
+            val number = Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9]{0,8}(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
                 .find(label)?.groupValues?.get(1)?.toFloatOrNull()
-                ?: Regex("""(?:episode|ep)[^0-9]{0,8}(\\d+(?:\\.\\d+)?)""", RegexOption.IGNORE_CASE)
+                ?: Regex("""(?:episode|ep)[^0-9]{0,8}(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
                     .find(cleanUrl)?.groupValues?.get(1)?.toFloatOrNull()
-                ?: Regex("""(\\d+(?:\\.\\d+)?)""").find(cleanUrl.substringAfterLast("/"))?.groupValues?.get(1)?.toFloatOrNull()
+                ?: Regex("""(\d+(?:\.\d+)?)""").find(cleanUrl.substringAfterLast("/"))?.groupValues?.get(1)?.toFloatOrNull()
                 ?: return@mapNotNull null
 
             val episodeName = if (label.isBlank() || label.length > 70 ||
