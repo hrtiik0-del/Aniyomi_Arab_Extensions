@@ -73,10 +73,6 @@ class Anime4Up : Source() {
     }
 
     private fun Element.extractImageUrl(): String {
-        val scopes = mutableListOf<Element>()
-        scopes.add(this)
-        parents().take(8).forEach { scopes.add(it) }
-
         fun resolveImage(rawValue: String): String {
             val raw = rawValue.trim()
             if (raw.isBlank()) return ""
@@ -91,8 +87,9 @@ class Anime4Up : Source() {
                 val candidate = candidateValue.trim().trim('"', '\'')
                 val lower = candidate.lowercase()
                 if (candidate.isBlank() || lower.startsWith("data:") ||
-                    lower.contains("placeholder") || lower.contains("blank.gif") ||
-                    lower.contains("no-image") || lower.contains("loading.gif")
+                    lower.startsWith("javascript:") || lower.contains("placeholder") ||
+                    lower.contains("blank.gif") || lower.contains("no-image") ||
+                    lower.contains("loading.gif")
                 ) continue
                 val resolved = absolute(candidate)
                 if ((resolved.startsWith("http://") || resolved.startsWith("https://")) &&
@@ -104,28 +101,42 @@ class Anime4Up : Source() {
 
         val imageAttributes = listOf(
             "data-poster", "data-poster-url", "data-image", "data-image-url",
-            "data-bg", "data-background", "data-lazy-src", "data-src",
-            "data-original", "data-original-src", "data-thumb", "data-lazy",
-            "data-lazy-srcset", "data-srcset", "srcset", "src", "poster", "style",
+            "data-bgset", "data-bg", "data-background", "data-lazy-src",
+            "data-src", "data-original", "data-original-src", "data-thumb",
+            "data-lazy", "data-lazy-srcset", "data-srcset", "srcset", "src",
+            "poster", "style",
         )
+        val scopes = mutableListOf<Element>()
+        scopes.add(this)
+        // Stay inside the anime card. Walking up the entire page can accidentally
+        // return the site header logo when a card has no ordinary src attribute.
+        parents().take(3).forEach { scopes.add(it) }
 
+        val selector = "img, picture source, [data-poster], [data-poster-url], [data-image], " +
+            "[data-image-url], [data-bg], [data-bgset], [data-background], [data-src], " +
+            "[data-srcset], [data-lazy-src], [data-lazy-srcset], [data-original], " +
+            "[style*=background]"
         for (scope in scopes) {
             val candidates = mutableListOf<Element>()
-            if (scope.tagName() == "img" || scope.tagName() == "source") candidates.add(scope)
-            candidates.addAll(
-                scope.select(
-                    "img, picture source, [data-poster], [data-poster-url], [data-image], " +
-                        "[data-image-url], [data-bg], [data-background], [data-bgset], " +
-                        "[data-src], [data-lazy-src], [data-original], [style*=background]",
-                ),
-            )
+            if (scope.tagName() == "img" || scope.tagName() == "source" ||
+                scope.hasAttr("data-poster") || scope.hasAttr("data-src")
+            ) candidates.add(scope)
+            candidates.addAll(scope.select(selector))
+
             for (image in candidates.distinct()) {
+                val descriptor = (
+                    image.className() + " " + image.attr("alt") + " " +
+                        image.attr("title") + " " + image.attr("aria-label")
+                    ).lowercase()
+                if (listOf("site-logo", "logo", "avatar", "favicon").any { it in descriptor }) continue
+
                 for (key in imageAttributes) {
                     val resolved = resolveImage(image.attr(key))
                     if (resolved.isNotBlank()) return resolved
                 }
             }
-            for (key in listOf("data-bg", "data-background", "data-poster", "data-bgset", "style")) {
+
+            for (key in listOf("data-bg", "data-bgset", "data-background", "data-poster", "style")) {
                 val resolved = resolveImage(scope.attr(key))
                 if (resolved.isNotBlank()) return resolved
             }
@@ -133,14 +144,44 @@ class Anime4Up : Source() {
         return ""
     }
 
+    private fun Document.extractEpisodeId(): String? {
+        val attributeSelectors = listOf(
+            "[data-episode-id]", "[data-episode_id]", "[data-post-id]", "[data-post_id]",
+            "[data-ep-id]", "input[name=post_id]", "input[name=episode_id]",
+            "input[name=post]", "meta[name=post_id]",
+        )
+        for (selector in attributeSelectors) {
+            val element = selectFirst(selector) ?: continue
+            val value = listOf(
+                "data-episode-id", "data-episode_id", "data-post-id", "data-post_id",
+                "data-ep-id", "value", "content",
+            ).firstNotNullOfOrNull { key ->
+                element.attr(key).trim().takeIf { it.matches(Regex("""\d+""")) }
+            }
+            if (!value.isNullOrBlank()) return value
+        }
+
+        val html = html()
+        val patterns = listOf(
+            Regex("""postid-(\d+)""", RegexOption.IGNORE_CASE),
+            Regex("""(?:const|let|var)\s+episodeId\s*=\s*["']?(\d+)""", RegexOption.IGNORE_CASE),
+            Regex("""["'](?:episode_id|episodeId|post_id|postId)["']\s*:\s*["']?(\d+)""", RegexOption.IGNORE_CASE),
+            Regex("""\bepisodeId\s*[:=]\s*["']?(\d+)""", RegexOption.IGNORE_CASE),
+        )
+        return patterns.firstNotNullOfOrNull { pattern ->
+            pattern.find(html)?.groupValues?.get(1)
+        }
+    }
+
     private fun Element.toAnime(): SAnime? {
         val href = attr("abs:href").substringBefore("#").trim()
         if (!href.startsWith(baseUrl) || !Regex("/anime/[^/]+/?(?:$|[?#])").containsMatchIn(href)) return null
         if (href.contains("/episode/")) return null
 
-        val imageElement = firstElement("img")
-        // Some catalog cards keep their poster on the surrounding card or use lazy/background attributes.
-        val image = extractImageUrl()
+        val imageElement = firstElement("img, picture source")
+        // Prefer the poster inside this card, then inspect only its nearby card container.
+        val image = imageElement?.extractImageUrl()?.takeIf { it.startsWith("http") }
+            ?: extractImageUrl()
         val title = attr("title").trim()
             .ifBlank { firstElement("h2,h3,h4,.title,.anime-title,.anime-name")?.text()?.trim().orEmpty() }
             .ifBlank { imageElement?.attr("alt")?.trim().orEmpty() }
@@ -216,77 +257,111 @@ class Anime4Up : Source() {
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         val doc = document(anime.url) ?: return emptyList()
-        return doc.select("a[href*='/episode/']").mapNotNull { a ->
-            val href = a.attr("abs:href").trim()
-            if (href.isBlank() || !href.startsWith("$baseUrl/episode/")) return@mapNotNull null
-            val cleanUrl = href.substringBefore("?").substringBefore("#")
-            val label = a.text().replace(Regex("""\s+"""), " ").trim()
-            // Ignore promotional links occasionally placed among the episode cards.
-            if (label.contains("مشاهدة وتحميل الآن", true) ||
-                label.contains("شاهد الآن", true) ||
-                label.contains("تحميل الآن", true)
-            ) return@mapNotNull null
+        val actionText = Regex("""مشاهدة\s*(?:و|&amp;)?\s*تحميل(?:\s+الآن)?|شاهد\s+الآن|تحميل\s+الآن""", RegexOption.IGNORE_CASE)
+        val episodeToken = Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9]{0,8}(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
 
-            // Prefer the visible episode label. Only fall back to an explicit episode token
-            // in the URL; generic numbers can accidentally read a season/year from the anime slug.
-            val number = Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9]{0,8}(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
-                .find(label)?.groupValues?.get(1)?.toFloatOrNull()
-                ?: Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9]{0,8}(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
-                    .find(cleanUrl)?.groupValues?.get(1)?.toFloatOrNull()
-                ?: return@mapNotNull null
+        return doc.select("a[href*='/episode/'], a[data-href*='/episode/'], a[data-url*='/episode/']")
+            .mapNotNull { a ->
+                val href = a.attr("abs:href").trim()
+                    .ifBlank { absolute(a.attr("data-href").ifBlank { a.attr("data-url") }, anime.url) }
+                if (href.isBlank() || !href.startsWith("$baseUrl/episode/")) return@mapNotNull null
+                val cleanUrl = href.substringBefore("?").substringBefore("#")
+                val label = a.text().replace(Regex("""\s+"""), " ").trim()
+                val titleText = a.attr("title") + " " + a.attr("aria-label")
+                val hasEpisodeNumber = episodeToken.containsMatchIn(label) || episodeToken.containsMatchIn(cleanUrl)
 
-            val episodeName = if (label.isBlank() || label.length > 70 ||
-                !Regex("""(الحلقة|حلقة|episode|ep)""", RegexOption.IGNORE_CASE).containsMatchIn(label)
-            ) "الحلقة $number" else label
+                // Anime pages may contain a promotional button that points to an episode.
+                // Do not turn that button caption into a separate "مشاهدة وتحميل" row.
+                if (actionText.containsMatchIn(label) && !hasEpisodeNumber) return@mapNotNull null
 
-            SEpisode.create().apply {
-                url = cleanUrl
-                name = episodeName
-                episode_number = number
-                preview_url = a.extractImageUrl().takeIf { it.startsWith("http") }
+                val number = episodeToken.find(label)?.groupValues?.get(1)?.toFloatOrNull()
+                    ?: episodeToken.find(cleanUrl)?.groupValues?.get(1)?.toFloatOrNull()
+                    ?: return@mapNotNull null
+
+                val cleanLabel = (label + " " + titleText)
+                    .replace(actionText, " ")
+                    .replace(Regex("""\s+"""), " ")
+                    .trim()
+                val episodeName = if (cleanLabel.isBlank() || cleanLabel.length > 70 ||
+                    !episodeToken.containsMatchIn(cleanLabel)
+                ) "الحلقة $number" else cleanLabel
+
+                SEpisode.create().apply {
+                    url = cleanUrl
+                    name = episodeName
+                    episode_number = number
+                    preview_url = a.extractImageUrl().takeIf { it.startsWith("http") }
+                }
             }
-        }.distinctBy { it.url }.sortedBy { it.episode_number }
+            .distinctBy { it.url }
+            .sortedBy { it.episode_number }
     }
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val doc = document(episode.url) ?: return emptyList()
-        val episodeId = Regex("""postid-(\d+)""").find(doc.body().className())?.groupValues?.get(1)
-            ?: Regex("""postid-(\d+)""").find(doc.html())?.groupValues?.get(1)
-            ?: Regex("""(?:post|episode)[-_]?(?:id)?[-_=: ]+(\d+)""", RegexOption.IGNORE_CASE)
-                .find(doc.selectFirst("[id*=post-], [id*=episode-]")?.id().orEmpty())?.groupValues?.get(1)
-            ?: doc.selectFirst("input[name=post_id], input[name=episode_id]")?.attr("value")
-                ?.takeIf { it.matches(Regex("""\d+""")) }
+        val episodeId = doc.extractEpisodeId()
 
-        // Anime4Up has used data-ep-url on server anchors as well as data-watch IDs.
-        // Prefer the concrete player URL when it is present; use the AJAX route only for IDs.
         val hosters = linkedMapOf<String, Hoster>()
-        val selector = "#episode-servers li, #episode-servers li a, #episode-servers [data-ep-url], " +
-            "#episode-servers [data-watch], [data-ep-url], [data-watch]"
+        val selector = "#episode-servers > li, #episode-servers li, " +
+            "ul[id*=episode-servers] li, .watch-servers li, .servers-list li, " +
+            "[data-watch], [data-ep-url]"
         for (row in doc.select(selector)) {
-            val anchor = row.selectFirst("a[data-ep-url], a[data-watch]") ?: row
-            val directRaw = anchor.attr("data-ep-url").trim()
-                .ifBlank { row.attr("data-ep-url").trim() }
-            val serverId = anchor.attr("data-watch").trim()
-                .ifBlank { row.attr("data-watch").trim() }
-                .ifBlank { row.selectFirst("[data-watch]")?.attr("data-watch")?.trim().orEmpty() }
+            val serverNode = row.selectFirst("[data-watch], [data-ep-url], [data-server-id], [data-id]") ?: row
+            val directRaw = listOf(
+                serverNode.attr("data-ep-url"), row.attr("data-ep-url"),
+                serverNode.attr("data-embed"), row.attr("data-embed"),
+                serverNode.attr("data-url"), row.attr("data-url"),
+                serverNode.attr("data-link"), row.attr("data-link"),
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
 
-            val serverName = anchor.selectFirst(
+            val serverId = listOf(
+                serverNode.attr("data-watch"), row.attr("data-watch"),
+                serverNode.attr("data-server-id"), row.attr("data-server-id"),
+                serverNode.attr("data-id"), row.attr("data-id"),
+                row.selectFirst("[data-watch]")?.attr("data-watch").orEmpty(),
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+
+            val rawName = row.selectFirst(
                 ".watch-server-name, .server-name, .server, .watch-name, [data-server-name]",
             )?.text()?.trim()?.ifBlank { null }
-                ?: anchor.attr("data-server-name").trim().ifBlank { null }
+                ?: serverNode.attr("data-server-name").trim().ifBlank { null }
                 ?: row.attr("data-server-name").trim().ifBlank { null }
-                ?: anchor.attr("aria-label").trim().ifBlank { null }
-                ?: anchor.attr("title").trim().ifBlank { null }
-                ?: anchor.text().trim().ifBlank { row.text().trim() }.ifBlank { "Server" }
+                ?: serverNode.attr("aria-label").trim().ifBlank { null }
+                ?: serverNode.attr("title").trim().ifBlank { null }
+                ?: row.text().trim().ifBlank { "Server" }
 
-            val qualityText = row.selectFirst(".quality, .server-quality, [data-quality]")
-                ?.let { el -> el.text().trim().ifBlank { el.attr("data-quality").trim() } }
-                .orEmpty()
-            val label = if (qualityText.isBlank() || serverName.contains(qualityText, true)) {
-                serverName
-            } else {
-                serverName + " (" + qualityText + ")"
+            val serverName = rawName
+                .replace(Regex("""(?i)^(?:تشغيل|مشاهدة)\s+(?:سيرفر|الخادم)\s*"""), "")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .ifBlank { "Server" }
+
+            val qualityText = row.selectFirst(
+                ".quality, .server-quality, [data-quality], [data-resolution], [data-res]",
+            )?.let { element ->
+                element.text().trim().ifBlank {
+                    element.attr("data-quality").ifBlank {
+                        element.attr("data-resolution").ifBlank { element.attr("data-res") }
+                    }
+                }
+            }.orEmpty().ifBlank {
+                listOf(
+                    serverNode.attr("data-quality"), row.attr("data-quality"),
+                    serverNode.attr("data-resolution"), row.attr("data-resolution"),
+                    serverNode.attr("data-res"), row.attr("data-res"),
+                ).firstOrNull { it.isNotBlank() }.orEmpty()
             }
+
+            val normalizedQuality = when (qualityText.trim().uppercase()) {
+                "FHD" -> "FHD 1080p"
+                "UHD" -> "UHD 2160p"
+                "HD" -> "HD 720p"
+                "SD" -> "SD 480p"
+                else -> qualityText.trim()
+            }
+            val label = if (normalizedQuality.isBlank() ||
+                serverName.contains(normalizedQuality, true)
+            ) serverName else "$serverName • $normalizedQuality"
 
             if (directRaw.isNotBlank()) {
                 val directUrl = absolute(directRaw, episode.url)
@@ -306,19 +381,19 @@ class Anime4Up : Source() {
                 }
             }
 
-            if (serverId.isBlank() || episodeId.isNullOrBlank()) continue
+            // Do not hide every server just because one page template omits its episode ID.
+            if (serverId.isBlank()) continue
             hosters.putIfAbsent(
                 "watch:$serverId",
                 Hoster(
                     hosterUrl = episode.url + "#anime4up-server-" + serverId,
                     hosterName = label,
-                    // Keep the server list visible immediately; resolve only the selected server after a tap.
                     memo = buildJsonObject {
                         put("episode", episode.url)
-                        put("episodeId", episodeId)
+                        put("episodeId", episodeId.orEmpty())
                         put("serverId", serverId)
                         put("serverName", serverName)
-                        put("quality", qualityText)
+                        put("quality", normalizedQuality)
                     },
                 ),
             )
@@ -340,10 +415,9 @@ class Anime4Up : Source() {
         val playUrl = if (!directUrl.isNullOrBlank()) {
             directUrl
         } else {
-            val id = episodeId ?: document(episodeUrl)?.let { doc ->
-                Regex("""postid-(\d+)""").find(doc.body().className())?.groupValues?.get(1)
-                    ?: Regex("""postid-(\d+)""").find(doc.html())?.groupValues?.get(1)
-            } ?: return emptyList()
+            val id = episodeId?.takeIf { it.isNotBlank() }
+                ?: document(episodeUrl)?.extractEpisodeId()
+                ?: return emptyList()
             val selectedServer = serverId ?: return emptyList()
             val endpoint = episodeUrl.toHttpUrl().newBuilder()
                 .addQueryParameter("a4sl_media", "1")
