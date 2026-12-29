@@ -246,7 +246,12 @@ class Anime4Up : Source() {
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (page > 1) return AnimesPage(emptyList(), false)
         val doc = document(baseUrl) ?: return AnimesPage(emptyList(), false)
-        val items = doc.sectionAnimeCards(Regex("""الأنميات\s+المثبتة"""))
+
+        // The pinned carousel contains only a handful of titles. Build the popular
+        // tab from every anime card exposed on the homepage, keeping pinned titles first.
+        val pinned = doc.sectionAnimeCards(Regex("""الأنميات\s+المثبتة"""))
+        val homepageAnime = doc.animeCards()
+        val items = (pinned + homepageAnime).distinctBy { it.url }
         return AnimesPage(items, false)
     }
 
