@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.animesource.model.Track
 import extensions.utils.Source
 import extensions.utils.get
 import extensions.utils.post
@@ -568,6 +569,30 @@ class Anime4Up : Source() {
         }.orEmpty()
     }
 
+    // Anime4Up2 exposes external Arabic captions in the VnxPlayer page's tracks array.
+    // Keep the subtitle URL separate from the signed video URL so AniYomi can load it as a track.
+    private fun extractVnxSubtitleTracks(html: String, pageUrl: String): List<Track> {
+        if (!html.contains("VnxPlayer", ignoreCase = true)) return emptyList()
+        val raw = Regex("""(?:const|let|var)\\s+tracks\\s*=\\s*(\\[[\\s\\S]*?])\\s*;""")
+            .find(html)?.groupValues?.get(1) ?: return emptyList()
+        val entries = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonArray
+        }.getOrNull() ?: return emptyList()
+
+        return entries.mapNotNull { entry ->
+            val data = runCatching { entry.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val rawUrl = data["file"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val url = absolute(rawUrl, pageUrl)
+            if (!url.startsWith("https://") && !url.startsWith("http://")) return@mapNotNull null
+            val language = data["label"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: data["srclang"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: "Arabic"
+            Track(url, language)
+        }.distinctBy { it.url }
+    }
+
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val episodeUrl = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: baseUrl
         val directUrl = hoster.memo["directUrl"]?.jsonPrimitive?.contentOrNull
@@ -661,6 +686,7 @@ class Anime4Up : Source() {
                             .set("Referer", finalUrl)
                             .set("Origin", baseUrl)
                             .build(),
+                        subtitleTracks = extractVnxSubtitleTracks(html, finalUrl),
                     ),
                 )
                 return
