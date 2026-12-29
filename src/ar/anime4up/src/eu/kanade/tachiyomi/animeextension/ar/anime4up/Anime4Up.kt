@@ -69,6 +69,29 @@ class Anime4Up : Source() {
         scopes.add(this)
         parents().take(4).forEach { scopes.add(it) }
 
+        fun resolveImage(rawValue: String): String {
+            val raw = rawValue.trim()
+            if (raw.isBlank()) return ""
+            val cssUrl = Regex("""url\(['"]?(.*?)['"]?\)""", RegexOption.IGNORE_CASE)
+                .find(raw)?.groupValues?.get(1)
+            val candidates = if (raw.contains(",") && !raw.startsWith("http")) {
+                raw.split(",").map { it.trim().substringBefore(" ").trim() }
+            } else {
+                listOf(cssUrl ?: raw)
+            }
+            for (candidateValue in candidates) {
+                val candidate = candidateValue.trim().trim('"', '\'')
+                val lower = candidate.lowercase()
+                if (candidate.isBlank() || lower.startsWith("data:") ||
+                    lower.contains("placeholder") || lower.contains("blank.gif") ||
+                    lower.contains("no-image") || lower.contains("loading.gif")
+                ) continue
+                val resolved = absolute(candidate)
+                if (resolved.startsWith("http://") || resolved.startsWith("https://")) return resolved
+            }
+            return ""
+        }
+
         for (scope in scopes) {
             val candidates = if (scope.tagName() == "img" || scope.tagName() == "source") {
                 listOf(scope)
@@ -77,26 +100,23 @@ class Anime4Up : Source() {
             }
 
             for (image in candidates) {
-                val raw = listOf(
+                for (key in listOf(
                     "data-src", "data-lazy-src", "data-original", "data-original-src",
-                    "data-thumb", "data-image", "data-srcset", "srcset", "src",
-                ).firstNotNullOfOrNull { key ->
-                    image.attr(key).trim().takeIf { it.isNotBlank() }
-                }.orEmpty()
-                val candidate = raw.substringBefore(",").trim().substringBefore(" ").trim()
-                val resolved = absolute(candidate)
-                if (resolved.startsWith("http")) return resolved
+                    "data-thumb", "data-image", "data-poster", "data-lazy", "data-srcset",
+                    "srcset", "src", "poster",
+                )) {
+                    val resolved = resolveImage(image.attr(key))
+                    if (resolved.isNotBlank()) return resolved
+                }
             }
 
-            val background = listOf("data-bg", "data-background", "data-poster")
-                .firstNotNullOfOrNull { key -> scope.attr(key).trim().takeIf { it.isNotBlank() } }
-                .orEmpty()
-            val resolvedBackground = absolute(background)
-            if (resolvedBackground.startsWith("http")) return resolvedBackground
+            for (key in listOf("data-bg", "data-background", "data-poster", "data-bgset", "style")) {
+                val resolved = resolveImage(scope.attr(key))
+                if (resolved.isNotBlank()) return resolved
+            }
         }
         return ""
     }
-
     private fun Element.toAnime(): SAnime? {
         val href = attr("abs:href").substringBefore("#").trim()
         if (!href.startsWith(baseUrl) || !Regex("/anime/[^/]+/?(?:$|[?#])").containsMatchIn(href)) return null
@@ -160,8 +180,8 @@ class Anime4Up : Source() {
             genre = doc.select("a[href*='/genre/'],a[href*='/category/'],a[href*='/type/']").eachText()
                 .distinct().joinToString(", ")
             val poster = doc.select(
-                "meta[property=og:image],meta[name=twitter:image],.anime-poster img,.poster img," +
-                    "img[alt*=بوستر],.anime-info img,img.wp-post-image,article img,figure img",
+                "meta[property=og:image],meta[name=twitter:image],.anime-poster,.poster,.anime-info," +
+                    ".anime-poster img,.poster img,img[alt*=بوستر],.anime-info img,img.wp-post-image,article img,figure img",
             ).firstNotNullOfOrNull { element ->
                 val image = if (element.tagName() == "meta") absolute(element.attr("content"))
                     else element.extractImageUrl()
@@ -184,11 +204,12 @@ class Anime4Up : Source() {
                 label.contains("تحميل الآن", true)
             ) return@mapNotNull null
 
+            // Prefer the visible episode label. Only fall back to an explicit episode token
+            // in the URL; generic numbers can accidentally read a season/year from the anime slug.
             val number = Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9]{0,8}(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
                 .find(label)?.groupValues?.get(1)?.toFloatOrNull()
-                ?: Regex("""(?:episode|ep)[^0-9]{0,8}(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+                ?: Regex("""(?:الحلقة|حلقة|episode|ep)[^0-9]{0,8}(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
                     .find(cleanUrl)?.groupValues?.get(1)?.toFloatOrNull()
-                ?: Regex("""(\d+(?:\.\d+)?)""").find(cleanUrl.substringAfterLast("/"))?.groupValues?.get(1)?.toFloatOrNull()
                 ?: return@mapNotNull null
 
             val episodeName = if (label.isBlank() || label.length > 70 ||
