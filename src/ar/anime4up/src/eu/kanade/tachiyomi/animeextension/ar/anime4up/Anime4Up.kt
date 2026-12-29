@@ -36,7 +36,7 @@ class Anime4Up : Source() {
 
     private val ua = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
     private val requestHeaders = Headers.headersOf("User-Agent", ua, "Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
-    private val streamRegex = Regex("""https?://[^\\s\"'<>\\\\]+?(?:\\.(?:m3u8|mp4)\\b|\\bmaster\\.txt\\b)[^\\s\"'<>\\\\]*""", RegexOption.IGNORE_CASE)
+    private val streamRegex = Regex("""https?://[^\s"'<>\\]+?(?:\.(?:m3u8|mp4)\b|\bmaster\.txt\b)[^\s"'<>\\]*""", RegexOption.IGNORE_CASE)
 
     private fun absolute(raw: String, from: String = baseUrl): String = runCatching {
         val value = raw.trim().replace("&amp;", "&")
@@ -153,88 +153,216 @@ class Anime4Up : Source() {
         }.distinctBy { it.url }.sortedBy { it.episode_number }
     }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
-        listOf(
-            Hoster(
-                hosterUrl = episode.url,
-                hosterName = name,
-                memo = buildJsonObject { put("episode", episode.url) },
-            ),
-        )
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val episodeUrl = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: hoster.hosterUrl
-        val doc = document(episodeUrl) ?: return emptyList()
-        val found = linkedMapOf<String, Video>()
-        val visited = mutableSetOf<String>()
-
-        suspend fun scan(url: String, referer: String, title: String, quality: Int?, depth: Int) {
-            val link = absolute(url, referer)
-            if (!link.startsWith("http") || depth > 4 || !visited.add(link)) return
-            if (streamRegex.containsMatchIn(link)) {
-                found.putIfAbsent(link, Video(videoUrl = link, videoTitle = title, resolution = quality ?: Regex("""(2160|1440|1080|720|480|360)""").find(link)?.value?.toIntOrNull(), headers = requestHeaders.newBuilder().set("Referer", referer).build()))
-                return
-            }
-            val host = runCatching { link.toHttpUrl().host.lowercase() }.getOrDefault("")
-            if (host.contains("megamax") || host.contains("share4max")) {
-                val mirrors = inertiaMirrorLinks(link, referer)
-                for (mirror in mirrors) scan(mirror, link, title, quality, depth + 1)
-                if (mirrors.isNotEmpty()) return
-            }
-            val result = playerBody(link, referer) ?: return
-            val html = result.first
-            val finalUrl = result.second
-            val expanded = unpackPackedJs(html).orEmpty()
-            val content = (html + "\n" + expanded).replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-            streamRegex.findAll(content).forEach { match ->
-                val media = match.value.trimEnd(')', ';', ',')
-                found.putIfAbsent(media, Video(videoUrl = media, videoTitle = title, resolution = quality ?: Regex("""(2160|1440|1080|720|480|360)""").find(media)?.value?.toIntOrNull(), headers = requestHeaders.newBuilder().set("Referer", finalUrl).build()))
-            }
-            val player = Jsoup.parse(html, finalUrl)
-            player.select("video[src], video source[src], source[src]").forEach { source ->
-                val media = source.attr("abs:src").ifBlank { absolute(source.attr("src"), finalUrl) }
-                if (streamRegex.containsMatchIn(media)) found.putIfAbsent(media, Video(videoUrl = media, videoTitle = title, resolution = quality, headers = requestHeaders.newBuilder().set("Referer", finalUrl).build()))
-            }
-            player.select("iframe[src], iframe[data-src]").forEach { frame ->
-                val child = frame.attr("abs:src").ifBlank { absolute(frame.attr("data-src"), finalUrl) }
-                if (child.startsWith("http") && !child.contains("google", true) && !child.contains("doubleclick", true) && !child.contains("googlesyndication", true)) {
-                    scan(child, finalUrl, title, quality, depth + 1)
-                }
-            }
-        }
-
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+        val doc = document(episode.url) ?: return emptyList()
         val episodeId = Regex("""postid-(\d+)""").find(doc.body().className())?.groupValues?.get(1)
             ?: Regex("""postid-(\d+)""").find(doc.html())?.groupValues?.get(1)
             ?: return emptyList()
-        val endpoint = episodeUrl.toHttpUrl().newBuilder().addQueryParameter("a4sl_media", "1").build()
-        for (row in doc.select("#episode-servers li[data-watch]")) {
+
+        // Server markup is not always nested under the same container.
+        // Read all rows carrying data-watch instead of relying on one fixed path.
+        val hosters = linkedMapOf<String, Hoster>()
+        for (row in doc.select("#episode-servers li, #episode-servers [data-watch], [data-watch]")) {
             val serverId = row.attr("data-watch").trim()
-            if (serverId.isBlank()) continue
-            val serverName = row.selectFirst(".watch-server-name, .server-name, .server")?.text()?.trim()?.ifBlank { null }
-                ?: row.selectFirst("a[aria-label]")?.attr("aria-label")?.trim()?.ifBlank { null }
+                .ifBlank { row.selectFirst("[data-watch]")?.attr("data-watch")?.trim().orEmpty() }
+            if (serverId.isBlank() || hosters.containsKey(serverId)) continue
+
+            val serverName = row.selectFirst(
+                ".watch-server-name, .server-name, .server, .watch-name, [data-server-name]",
+            )?.text()?.trim()?.ifBlank { null }
+                ?: row.attr("data-server-name").trim().ifBlank { null }
+                ?: row.attr("data-server").trim().ifBlank { null }
+                ?: row.attr("aria-label").trim().ifBlank { null }
+                ?: row.attr("title").trim().ifBlank { null }
                 ?: row.text().trim().ifBlank { "Server" }
-            val qualityText = row.selectFirst(".quality")?.text()?.trim().orEmpty()
-            val quality = Regex("""(2160|1440|1080|720|480|360)""").find(qualityText)?.value?.toIntOrNull()
-            val title = if (qualityText.isNotBlank()) "$serverName ($qualityText)" else serverName
-            val form = FormBody.Builder().add("ep", episodeId).add("kind", "watch").add("id", serverId).build()
-            val headers = requestHeaders.newBuilder().set("Referer", episodeUrl).set("Origin", baseUrl)
-                .set("X-Requested-With", "XMLHttpRequest").set("Accept", "application/json").build()
-            try {
-                client.post(endpoint, headers, form, ensureSuccess = false).use { response ->
-                    if (!response.isSuccessful) return@use
-                    val payload = response.body.string()
-                    val playUrl = runCatching {
-                        kotlinx.serialization.json.Json.parseToJsonElement(payload).jsonObject["play"]?.jsonPrimitive?.contentOrNull
-                    }.getOrNull().orEmpty()
-                    if (playUrl.startsWith("http")) scan(playUrl, episodeUrl, title, quality, 0)
+
+            val qualityText = row.selectFirst(".quality, .server-quality, [data-quality]")
+                ?.let { el -> el.text().trim().ifBlank { el.attr("data-quality").trim() } }
+                .orEmpty()
+            val label = if (qualityText.isBlank() || serverName.contains(qualityText, true)) {
+                serverName
+            } else {
+                serverName + " (" + qualityText + ")"
+            }
+
+            hosters[serverId] = Hoster(
+                hosterUrl = episode.url,
+                hosterName = label,
+                memo = buildJsonObject {
+                    put("episode", episode.url)
+                    put("episodeId", episodeId)
+                    put("serverId", serverId)
+                    put("serverName", serverName)
+                    put("quality", qualityText)
+                },
+            )
+        }
+        return hosters.values.toList()
+    }
+
+    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+        val episodeUrl = hoster.memo["episode"]?.jsonPrimitive?.contentOrNull ?: hoster.hosterUrl
+        val episodeId = hoster.memo["episodeId"]?.jsonPrimitive?.contentOrNull
+            ?: document(episodeUrl)?.let { doc ->
+                Regex("""postid-(\d+)""").find(doc.body().className())?.groupValues?.get(1)
+                    ?: Regex("""postid-(\d+)""").find(doc.html())?.groupValues?.get(1)
+            }
+            ?: return emptyList()
+        val serverId = hoster.memo["serverId"]?.jsonPrimitive?.contentOrNull ?: return emptyList()
+        val serverName = hoster.memo["serverName"]?.jsonPrimitive?.contentOrNull ?: hoster.hosterName
+        val qualityText = hoster.memo["quality"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val quality = Regex("""(2160|1440|1080|720|480|360)""")
+            .find(qualityText)?.value?.toIntOrNull()
+        val title = if (qualityText.isBlank()) serverName else serverName + " (" + qualityText + ")"
+
+        val endpoint = episodeUrl.toHttpUrl().newBuilder()
+            .addQueryParameter("a4sl_media", "1")
+            .build()
+        val form = FormBody.Builder()
+            .add("ep", episodeId)
+            .add("kind", "watch")
+            .add("id", serverId)
+            .build()
+        val headers = requestHeaders.newBuilder()
+            .set("Referer", episodeUrl)
+            .set("Origin", baseUrl)
+            .set("X-Requested-With", "XMLHttpRequest")
+            .set("Accept", "application/json, text/plain, */*")
+            .build()
+
+        val playPayload = try {
+            client.post(endpoint, headers, form, ensureSuccess = false).use { response ->
+                if (response.isSuccessful) response.body.string() else return emptyList()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+
+        val playUrl = extractPlayUrl(playPayload)
+        if (playUrl.isBlank()) return emptyList()
+
+        val found = linkedMapOf<String, Video>()
+        val visited = mutableSetOf<String>()
+
+        suspend fun scan(url: String, referer: String, depth: Int) {
+            val link = absolute(url, referer)
+            if (!link.startsWith("http") || depth > 4 || !visited.add(link)) return
+
+            if (streamRegex.containsMatchIn(link)) {
+                found.putIfAbsent(
+                    link,
+                    Video(
+                        videoUrl = link,
+                        videoTitle = title,
+                        resolution = quality ?: Regex("""(2160|1440|1080|720|480|360)""")
+                            .find(link)?.value?.toIntOrNull(),
+                        headers = requestHeaders.newBuilder().set("Referer", referer).build(),
+                    ),
+                )
+                return
+            }
+
+            val host = runCatching { link.toHttpUrl().host.lowercase() }.getOrDefault("")
+            if (host.contains("megamax") || host.contains("share4max")) {
+                val mirrors = inertiaMirrorLinks(link, referer)
+                for (mirror in mirrors) scan(mirror, link, depth + 1)
+                if (mirrors.isNotEmpty()) return
+            }
+
+            val result = playerBody(link, referer) ?: return
+            val html = result.first
+            val finalUrl = result.second
+            val unpacked = unpackPackedJs(html).orEmpty()
+            val content = (html + "\n" + unpacked)
+                .replace("\\/", "/")
+                .replace("\\u0026", "&")
+                .replace("&amp;", "&")
+
+            streamRegex.findAll(content).forEach { match ->
+                val media = match.value.trimEnd(')', ';', ',')
+                if (media.startsWith("http")) {
+                    found.putIfAbsent(
+                        media,
+                        Video(
+                            videoUrl = media,
+                            videoTitle = title,
+                            resolution = quality ?: Regex("""(2160|1440|1080|720|480|360)""")
+                                .find(media)?.value?.toIntOrNull(),
+                            headers = requestHeaders.newBuilder().set("Referer", finalUrl).build(),
+                        ),
+                    )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                // Continue to the next server if this one is unavailable.
+            }
+
+            val player = Jsoup.parse(html, finalUrl)
+            player.select("video[src], video source[src], source[src], video[data-src], source[data-src]").forEach { source ->
+                val media = source.attr("abs:src").ifBlank {
+                    absolute(source.attr("data-src").ifBlank { source.attr("src") }, finalUrl)
+                }
+                if (streamRegex.containsMatchIn(media)) {
+                    found.putIfAbsent(
+                        media,
+                        Video(
+                            videoUrl = media,
+                            videoTitle = title,
+                            resolution = quality,
+                            headers = requestHeaders.newBuilder().set("Referer", finalUrl).build(),
+                        ),
+                    )
+                }
+            }
+
+            player.select("iframe[src], iframe[data-src], iframe[data-lazy-src]").forEach { frame ->
+                val child = frame.attr("abs:src").ifBlank {
+                    absolute(
+                        frame.attr("data-src").ifBlank { frame.attr("data-lazy-src") },
+                        finalUrl,
+                    )
+                }
+                if (child.startsWith("http") &&
+                    !child.contains("google", true) &&
+                    !child.contains("doubleclick", true) &&
+                    !child.contains("googlesyndication", true)
+                ) {
+                    scan(child, finalUrl, depth + 1)
+                }
             }
         }
+
+        scan(playUrl, episodeUrl, 0)
         return found.values.toList()
+    }
+
+    private fun extractPlayUrl(payload: String): String {
+        val raw = runCatching {
+            val root = kotlinx.serialization.json.Json.parseToJsonElement(payload).jsonObject
+            val data = root["data"]?.jsonObject
+            listOf("play", "url", "src", "link", "embed", "iframe").firstNotNullOfOrNull { key ->
+                root[key]?.jsonPrimitive?.contentOrNull
+                    ?: data?.get(key)?.jsonPrimitive?.contentOrNull
+            }.orEmpty()
+        }.getOrDefault("")
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
+            .replace("&amp;", "&")
+            .trim()
+
+        if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("//")) {
+            return raw
+        }
+
+        // Some versions respond with an HTML fragment instead of a JSON URL.
+        val fragment = Jsoup.parse(payload)
+        val source = fragment.selectFirst(
+            "iframe[src], video[src], video source[src], source[src], iframe[data-src]",
+        )
+        return source?.let {
+            it.attr("abs:src").ifBlank {
+                it.attr("src").ifBlank { it.attr("data-src") }
+            }
+        }?.takeIf { it.startsWith("http") || it.startsWith("//") }.orEmpty()
     }
 
     private suspend fun playerBody(url: String, referer: String): Pair<String, String>? = try {
