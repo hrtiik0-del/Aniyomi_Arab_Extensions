@@ -176,16 +176,30 @@ class OhLive : Source() {
 
         val fallback = fetch("/live_id/$encoded") ?: return emptyList()
         val root = runCatching { Json.parseToJsonElement(fallback) }.getOrNull() ?: return emptyList()
+
+        // Some API mirrors return the fallback response as an array, just like /stream.
+        if (root is JsonArray) {
+            val parsed = root.mapNotNull { item ->
+                val data = item.field("data") ?: item
+                val raw = data.field("url") ?: data
+                val label = item.str("name") ?: data.str("name") ?: "سيرفر"
+                streamInfo(raw, label)
+            }
+            if (parsed.isNotEmpty()) return parsed
+        }
+
         val streams = root.field("streams") as? JsonArray
         if (streams != null) {
             val parsed = streams.mapNotNull { item ->
-                val label = item.str("server_name") ?: "سيرفر"
+                val label = item.str("server_name") ?: item.str("name") ?: "سيرفر"
                 streamInfo(item, label)
             }
             if (parsed.isNotEmpty()) return parsed
         }
+
         val data = root.field("data") ?: return emptyList()
-        return listOfNotNull(streamInfo(data, data.str("name") ?: "سيرفر"))
+        val raw = data.field("url") ?: data
+        return listOfNotNull(streamInfo(raw, data.str("name") ?: "سيرفر"))
     }
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
@@ -208,8 +222,9 @@ class OhLive : Source() {
             (memo["headers"] as? JsonObject)?.forEach { (key, value) ->
                 (value as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.let { add(key, it) }
             }
-            if (memo["headers"] == null) add("User-Agent", "okhttp/5.1.0")
-            set("Referer", baseUrl)
+            if (names().none { it.equals("User-Agent", true) }) {
+                add("User-Agent", "okhttp/5.1.0")
+            }
         }.build()
         val url = hoster.hosterUrl
         val resolution = Regex("(2160|1440|1080|720|480|360)").find(hoster.hosterName)?.value?.toIntOrNull()
