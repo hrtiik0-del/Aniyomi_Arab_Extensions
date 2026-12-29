@@ -303,8 +303,8 @@ class Anime4Up : Source() {
 
         val hosters = linkedMapOf<String, Hoster>()
         val selector = "#episode-servers > li, #episode-servers li, " +
-            "ul[id*=episode-servers] li, .watch-servers li, .servers-list li, " +
-            "[data-watch], [data-ep-url]"
+            "#episode-servers [data-watch], ul[id*=episode-servers] li, " +
+            ".watch-servers li, .watch-servers [data-watch], .servers-list li, [data-ep-url]"
         for (row in doc.select(selector)) {
             val serverNode = row.selectFirst("[data-watch], [data-ep-url], [data-server-id], [data-id]") ?: row
             val directRaw = listOf(
