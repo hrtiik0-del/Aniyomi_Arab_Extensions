@@ -226,22 +226,35 @@ class Anime4Up : Source() {
             .mapNotNull { it.toAnime() }
             .distinctBy { it.url }
 
+    // Homepage carousels are separate sections. Parsing the whole homepage for both
+    // lists mixes pinned, seasonal, and recently-added titles into the same result.
+    private fun Document.sectionAnimeCards(headingPattern: Regex): List<SAnime> {
+        val heading = select("h1,h2,h3,h4,h5,h6")
+            .firstOrNull { element ->
+                val text = element.text().replace(Regex("""\\s+"""), " ").trim()
+                headingPattern.matches(text)
+            } ?: return emptyList()
+
+        return heading.parents().take(6).firstNotNullOfOrNull { container ->
+            container.select("a[href*='/anime/']")
+                .mapNotNull { it.toAnime() }
+                .distinctBy { it.url }
+                .takeIf { it.isNotEmpty() }
+        }.orEmpty()
+    }
+
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        // The site's /anime/ route redirects to the weekly broadcast schedule.
-        // Its homepage contains the actual anime cards and pagination.
-        val url = if (page <= 1) baseUrl else "$baseUrl/page/$page/"
-        val doc = document(url) ?: return AnimesPage(emptyList(), false)
-        val items = doc.animeCards()
-        val next = doc.firstElement("a[rel=next],.next.page-numbers,a.next") != null
-        return AnimesPage(items, next && items.isNotEmpty())
+        if (page > 1) return AnimesPage(emptyList(), false)
+        val doc = document(baseUrl) ?: return AnimesPage(emptyList(), false)
+        val items = doc.sectionAnimeCards(Regex("""الأنميات\\s+المثبتة"""))
+        return AnimesPage(items, false)
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val url = if (page == 1) baseUrl else "$baseUrl/page/$page/"
-        val doc = document(url) ?: return AnimesPage(emptyList(), false)
-        val items = doc.select("a[href*='/anime/']").mapNotNull { it.toAnime() }.distinctBy { it.url }
-        val next = doc.firstElement("a[rel=next],.next.page-numbers,a.next") != null
-        return AnimesPage(items, next && items.isNotEmpty())
+        if (page > 1) return AnimesPage(emptyList(), false)
+        val doc = document(baseUrl) ?: return AnimesPage(emptyList(), false)
+        val items = doc.sectionAnimeCards(Regex("""أحدث\\s+الأنميات"""))
+        return AnimesPage(items, false)
     }
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
