@@ -573,7 +573,7 @@ class Anime4Up : Source() {
     // Keep the subtitle URL separate from the signed video URL so AniYomi can load it as a track.
     private fun extractVnxSubtitleTracks(html: String, pageUrl: String): List<Track> {
         if (!html.contains("VnxPlayer", ignoreCase = true)) return emptyList()
-        val raw = Regex("""(?:const|let|var)\\s+tracks\\s*=\\s*(\\[[\\s\\S]*?])\\s*;""")
+        val raw = Regex("""(?:const|let|var)\s+tracks\s*=\s*(\[[\s\S]*?])\s*;""")
             .find(html)?.groupValues?.get(1) ?: return emptyList()
         val entries = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonArray
