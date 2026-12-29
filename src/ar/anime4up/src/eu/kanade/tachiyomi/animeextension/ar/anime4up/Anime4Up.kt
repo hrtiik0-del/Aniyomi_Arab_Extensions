@@ -362,7 +362,7 @@ class Anime4Up : Source() {
         if (playUrl.isBlank()) return emptyList()
 
         val found = linkedMapOf<String, Video>()
-        val visited = mutableSetOf<String>()        val visited = mutableSetOf<String>()
+        val visited = mutableSetOf<String>()
 
         suspend fun scan(url: String, referer: String, depth: Int) {
             val link = absolute(url, referer)
