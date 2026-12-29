@@ -27,13 +27,13 @@ class Kartoney : Source() {
     private val userAgent =
         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    private val headers = Headers.Builder()
+    private val defaultHeaders = Headers.Builder()
         .add("User-Agent", userAgent)
         .add("Accept-Language", "ar,en-US;q=0.9")
         .build()
 
     private suspend fun load(url: String, referer: String? = null): Pair<Document, String>? = try {
-        val requestHeaders = headers.newBuilder().apply {
+        val requestHeaders = defaultHeaders.newBuilder().apply {
             referer?.let { set("Referer", it) }
         }.build()
         val response = client.get(url.toHttpUrl(), requestHeaders, ensureSuccess = false)
@@ -211,7 +211,7 @@ class Kartoney : Source() {
                 videoUrl = url,
                 videoTitle = if (label.isBlank()) "Kartoney" else "Kartoney $label",
                 resolution = Regex("(2160|1440|1080|720|480|360)").find(url)?.value?.toIntOrNull(),
-                headers = headers.newBuilder().set("Referer", details.first).build(),
+                defaultHeaders = defaultHeaders.newBuilder().set("Referer", details.first).build(),
             )
         }.distinctBy { it.videoUrl }
     }
