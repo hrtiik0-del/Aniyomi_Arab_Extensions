@@ -470,6 +470,7 @@ class Anime4Up : Source() {
         fun normalize(value: String): String = value
             .replace("\\\\/", "/")
             .replace("\\\\u0026", "&")
+            .replace("\\u0026", "&")
             .replace("\\\\u003d", "=")
             .replace("&amp;", "&")
             .replace("\\/", "/")
@@ -544,7 +545,7 @@ class Anime4Up : Source() {
         if (htmlResult.isNotBlank()) return htmlResult
 
         // Some server responses wrap the player URL in escaped JavaScript/JSON text.
-        val candidates = Regex("""(?:(?:https?:)?//)[^\\s"'<>\\\\]+""")
+        val candidates = Regex("""(?:(?:https?:)?//)[^\s"'<>\\]+""")
             .findAll(normalized)
             .map { normalize(it.value) }
         return candidates.firstOrNull { candidate ->
