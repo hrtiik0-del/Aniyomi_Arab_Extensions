@@ -76,18 +76,16 @@ class FASELHD : Source() {
     private fun Element.toAnime(): SAnime? {
         val href = absolute(attr("href"))
         if (href.isBlank()) return null
-        val image = selectFirst("img")
+        val image: Element? = selectFirst("img")
         val title = image?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
             ?: attr("title").trim().takeIf { it.isNotBlank() }
             ?: text().trim().takeIf { it.isNotBlank() }
             ?: return null
-        val poster = image?.let {
-            absolute(
-                it.attr("data-src").ifBlank {
-                    it.attr("data-lazy-src").ifBlank { it.attr("src") }
-                },
-            )
-        } ?: ""
+        val poster: String = if (image == null) "" else absolute(
+            image.attr("data-src").ifBlank {
+                image.attr("data-lazy-src").ifBlank { image.attr("src") }
+            },
+        )
         return SAnime.create().apply {
             url = href
             this.title = title
