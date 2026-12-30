@@ -1,1 +1,0 @@
-# AnimeSlayer extension rules
