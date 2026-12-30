@@ -187,33 +187,87 @@ class FaselPlus : Source() {
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val doc = document(hoster.hosterUrl)
-        val rawPlayer = buildString {
+        val preferredScripts = doc.select("script:containsData(video), script:containsData(mainPlayer)")
+            .map { it.data().ifBlank { it.html() } }
+            .filter { it.isNotBlank() }
+        val allScripts = doc.select("script").map { it.data().ifBlank { it.html() } }.filter { it.isNotBlank() }
+        val playerText = buildString {
             append(doc.html())
-            doc.select("script").forEach {
-                append('\n').append(it.data()).append('\n').append(it.html())
+            (preferredScripts + allScripts).distinct().forEach { source ->
+                append('\n').append(source).append('\n')
+                unpackPackedScript(source)?.let { append(it).append('\n') }
             }
         }.replace("\\/", "/")
 
-        // The site's player commonly hides the HLS manifest in a packed JavaScript block.
-        val unpackedPlayer = unpackPackedScript(rawPlayer).orEmpty()
-        val playerText = (rawPlayer + "\n" + unpackedPlayer).replace("\\/", "/")
-        val regex = Regex(
-            """(?i)(?:(?:https?:)?//|/)[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:[?#][^"'\\\s<>]*)?""",
-        )
-        val links = regex.findAll(playerText)
+        val playlistRegex = Regex("""(?i)(?:(?:https?:)?//|/)[^"'\s<>]+?\.m3u8(?:[?#][^"'\s<>]*)?""")
+        val playlists = playlistRegex.findAll(playerText)
             .map { absolute(it.value, hoster.hosterUrl) }
-            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            .filter { it.startsWith("https://") || it.startsWith("http://") }
             .distinct()
             .toList()
+        if (playlists.isEmpty()) return emptyList()
 
-        return links.map { link ->
-            val quality = Regex("""(1080|720|480|360)""").find(link)?.groupValues?.get(1)?.toIntOrNull()
-            Video(
-                videoUrl = link,
-                videoTitle = hoster.hosterName + (quality?.let { " " + it } ?: ""),
-                resolution = quality,
-                headers = Headers.headersOf("User-Agent", userAgent, "Referer", hoster.hosterUrl),
+        return playlists.flatMap { extractHlsVideos(it, hoster) }.distinctBy { it.videoUrl }
+    }
+
+    // Resolve HLS master playlists into quality streams without unavailable external dependencies.
+    private suspend fun extractHlsVideos(playlistUrl: String, hoster: Hoster): List<Video> {
+        val playlistHeaders = Headers.headersOf(
+            "User-Agent", userAgent,
+            "Referer", hoster.hosterUrl,
+            "Accept", "*/*",
+        )
+        val playlistText = try {
+            val response = client.get(playlistUrl, playlistHeaders, ensureSuccess = false)
+            response.use {
+                if (!it.isSuccessful) return listOf(Video(
+                    videoUrl = playlistUrl,
+                    videoTitle = hoster.hosterName,
+                    headers = playlistHeaders,
+                ))
+                it.body.string()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return listOf(Video(
+                videoUrl = playlistUrl,
+                videoTitle = hoster.hosterName,
+                headers = playlistHeaders,
+            ))
+        }
+
+        if (!playlistText.trimStart().startsWith("#EXTM3U")) return emptyList()
+        val lines = playlistText.lines()
+        val variants = mutableListOf<Video>()
+        for (index in lines.indices) {
+            val info = lines[index].trim()
+            if (!info.startsWith("#EXT-X-STREAM-INF:", ignoreCase = true)) continue
+            val uri = lines.drop(index + 1).firstOrNull {
+                it.isNotBlank() && !it.trim().startsWith("#")
+            }?.trim() ?: continue
+            val streamUrl = absolute(uri, playlistUrl)
+            if (streamUrl.isBlank()) continue
+            val height = Regex("""RESOLUTION=\d+x(\d+)""", RegexOption.IGNORE_CASE)
+                .find(info)?.groupValues?.get(1)?.toIntOrNull()
+            val bandwidth = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
+                .find(info)?.groupValues?.get(1)?.toLongOrNull()
+            val label = height?.let { "\${it}p" }
+                ?: bandwidth?.let { "\${it / 1000L}kbps" }
+                ?: "HLS"
+            variants += Video(
+                videoUrl = streamUrl,
+                videoTitle = "\${hoster.hosterName} $label",
+                resolution = height,
+                headers = playlistHeaders,
             )
+        }
+        return variants.ifEmpty {
+            listOf(Video(
+                videoUrl = playlistUrl,
+                videoTitle = "\${hoster.hosterName} HLS",
+                headers = playlistHeaders,
+            ))
         }
     }
 
