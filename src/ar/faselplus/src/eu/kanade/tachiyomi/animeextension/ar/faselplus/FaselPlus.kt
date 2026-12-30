@@ -24,6 +24,14 @@ class FaselPlus : Source() {
     override val supportsLatest = true
 
     private val userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    // Use the same ordinary request headers as the working FaselHD source.
+    private val requestHeaders = Headers.headersOf(
+        "User-Agent", userAgent,
+        "Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language", "ar,en-US;q=0.9,en;q=0.8",
+        "Referer", "$baseUrl/",
+    )
+
     private fun absolute(raw: String?, from: String = baseUrl): String {
         if (raw.isNullOrBlank()) return ""
         return runCatching {
@@ -38,10 +46,13 @@ class FaselPlus : Source() {
 
     private suspend fun document(url: String): Document {
         try {
-            // Match Anime3rb's normal homepage request: User-Agent only, then parse the returned HTML.
-            val response = client.get(url, Headers.headersOf("User-Agent", userAgent))
+            // Match the known-working FaselHD request path; no challenge bypass or WebView-cookie reuse.
+            val response = client.get(url, requestHeaders, ensureSuccess = false)
             response.use {
                 val html = it.body.string()
+                if (!it.isSuccessful) {
+                    throw Exception("تعذر تحميل FaselPlus (HTTP ${it.code}).")
+                }
                 return Jsoup.parse(html, it.request.url.toString())
             }
         } catch (e: CancellationException) {
