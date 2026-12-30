@@ -20,7 +20,7 @@ class FASELHD : Source() {
     override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
     override val name = "FaselHD"
     override val lang = "ar"
-    override val baseUrl = "https://www.faselhd.cc"
+    override val baseUrl = "https://web12300x.faselhdx.life"
     override val supportsLatest = true
 
     private val userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -54,7 +54,7 @@ class FASELHD : Source() {
                     lower.contains("cf-challenge") ||
                     lower.contains("challenge-platform") ||
                     lower.contains("checking your browser") ||
-                    lower.contains("cloudflare")
+                    lower.contains("enable javascript and cookies to continue")
                 if (challenge || it.code == 403 || it.code == 503) {
                     throw Exception("موقع FaselHD طلب تحققًا أمنيًا من اتصال الإضافة. افتح الموقع من المتصفح، ثم أعد المحاولة لاحقًا. لا يمكن مشاركة جلسة WebView تلقائيًا مع طلبات الإضافة.")
                 }
