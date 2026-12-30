@@ -87,7 +87,7 @@ class FASELHD : Source() {
                     it.attr("data-lazy-src").ifBlank { it.attr("src") }
                 },
             )
-        }.orEmpty()
+        } ?: ""
         return SAnime.create().apply {
             url = href
             this.title = title
