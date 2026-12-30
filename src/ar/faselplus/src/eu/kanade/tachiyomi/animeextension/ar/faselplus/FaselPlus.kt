@@ -187,27 +187,27 @@ class FaselPlus : Source() {
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val doc = document(hoster.hosterUrl)
-        val preferredScripts = doc.select("script:containsData(video), script:containsData(mainPlayer)")
-            .map { it.data().ifBlank { it.html() } }
-            .filter { it.isNotBlank() }
-        val allScripts = doc.select("script").map { it.data().ifBlank { it.html() } }.filter { it.isNotBlank() }
-        val playerText = buildString {
-            append(doc.html())
-            (preferredScripts + allScripts).distinct().forEach { source ->
-                append('\n').append(source).append('\n')
-                unpackPackedScript(source)?.let { append(it).append('\n') }
-            }
-        }.replace("\\/", "/")
 
-        val playlistRegex = Regex("""(?i)(?:(?:https?:)?//|/)[^"'\s<>]+?\.m3u8(?:[?#][^"'\s<>]*)?""")
-        val playlists = playlistRegex.findAll(playerText)
-            .map { absolute(it.value, hoster.hosterUrl) }
-            .filter { it.startsWith("https://") || it.startsWith("http://") }
-            .distinct()
-            .toList()
-        if (playlists.isEmpty()) return emptyList()
+        // Follow FaselHD's exact player-script selection instead of scanning the whole page.
+        val playerScript = doc.selectFirst("script:containsData(video), script:containsData(mainPlayer)")
+            ?.let { it.data().ifBlank { it.html() } }
+            .orEmpty()
+        if (playerScript.isBlank()) return emptyList()
 
-        return playlists.flatMap { extractHlsVideos(it, hoster) }.distinctBy { it.videoUrl }
+        // FaselHD deobfuscates this script before searching for the HLS playlist.
+        val decodedScript = unpackPackedScript(playerScript) ?: playerScript
+        val normalizedScript = decodedScript
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
+            .replace("\\x3A", ":")
+            .replace("\\x2F", "/")
+
+        val playlist = Regex("""(?i)(?:https?:)?//[^"'\s<>]+?\.m3u8(?:[?#][^"'\s<>]*)?""")
+            .find(normalizedScript)?.value
+            ?: return emptyList()
+        val playlistUrl = if (playlist.startsWith("//")) "https:$playlist" else absolute(playlist, hoster.hosterUrl)
+
+        return extractHlsVideos(playlistUrl, hoster).distinctBy { it.videoUrl }
     }
 
     // Resolve HLS master playlists into quality streams without unavailable external dependencies.
@@ -252,12 +252,12 @@ class FaselPlus : Source() {
                 .find(info)?.groupValues?.get(1)?.toIntOrNull()
             val bandwidth = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
                 .find(info)?.groupValues?.get(1)?.toLongOrNull()
-            val label = height?.let { "$it}p" }
-                ?: bandwidth?.let { "$it / 1000L}kbps" }
+            val label = height?.let { "${it}p" }
+                ?: bandwidth?.let { "${it / 1000L}kbps" }
                 ?: "HLS"
             variants += Video(
                 videoUrl = streamUrl,
-                videoTitle = "$hoster.hosterName} $label",
+                videoTitle = "${hoster.hosterName} $label",
                 resolution = height,
                 headers = playlistHeaders,
             )
@@ -265,7 +265,7 @@ class FaselPlus : Source() {
         return variants.ifEmpty {
             listOf(Video(
                 videoUrl = playlistUrl,
-                videoTitle = "$hoster.hosterName} HLS",
+                videoTitle = "${hoster.hosterName} HLS",
                 headers = playlistHeaders,
             ))
         }
