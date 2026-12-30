@@ -18,7 +18,7 @@ import kotlinx.coroutines.CancellationException
 
 class FASELHD : Source() {
     override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
-    override val name = "FaselPlus"
+    override val name = "FaselHD"
     override val lang = "ar"
     override val baseUrl = "https://www.faselhd.cc"
     override val supportsLatest = true
@@ -56,10 +56,10 @@ class FASELHD : Source() {
                     lower.contains("checking your browser") ||
                     lower.contains("cloudflare")
                 if (challenge || it.code == 403 || it.code == 503) {
-                    throw Exception("موقع FaselPlus طلب تحققًا أمنيًا من اتصال الإضافة. افتح الموقع من المتصفح، ثم أعد المحاولة لاحقًا. لا يمكن مشاركة جلسة WebView تلقائيًا مع طلبات الإضافة.")
+                    throw Exception("موقع FaselHD طلب تحققًا أمنيًا من اتصال الإضافة. افتح الموقع من المتصفح، ثم أعد المحاولة لاحقًا. لا يمكن مشاركة جلسة WebView تلقائيًا مع طلبات الإضافة.")
                 }
                 if (!it.isSuccessful) {
-                    throw Exception("تعذر تحميل FaselPlus (HTTP ${it.code}).")
+                    throw Exception("تعذر تحميل FaselHD (HTTP ${it.code}).")
                 }
                 return Jsoup.parse(html, finalUrl)
             }
@@ -69,7 +69,7 @@ class FASELHD : Source() {
             if (e.message?.contains("طلب تحققًا أمنيًا") == true ||
                 e.message?.contains("HTTP") == true
             ) throw e
-            throw Exception("تعذر الاتصال بموقع FaselPlus: ${e.message ?: "خطأ شبكة"}")
+            throw Exception("تعذر الاتصال بموقع FaselHD: ${e.message ?: "خطأ شبكة"}")
         }
     }
 
