@@ -24,13 +24,6 @@ class FaselPlus : Source() {
     override val supportsLatest = true
 
     private val userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-    private val requestHeaders = Headers.headersOf(
-        "User-Agent", userAgent,
-        "Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language", "ar,en-US;q=0.9,en;q=0.8",
-        "Referer", "$baseUrl/",
-    )
-
     private fun absolute(raw: String?, from: String = baseUrl): String {
         if (raw.isNullOrBlank()) return ""
         return runCatching {
@@ -45,33 +38,16 @@ class FaselPlus : Source() {
 
     private suspend fun document(url: String): Document {
         try {
-            val response = client.get(url, requestHeaders, ensureSuccess = false)
+            // Match Anime3rb's normal homepage request: User-Agent only, then parse the returned HTML.
+            val response = client.get(url, Headers.headersOf("User-Agent", userAgent))
             response.use {
                 val html = it.body.string()
-                val finalUrl = it.request.url.toString()
-                val lower = html.lowercase()
-                // Ignore ordinary Cloudflare scripts and analytics; detect only challenge interstitials.
-                val challenge = lower.contains("just a moment") ||
-                    lower.contains("cf-challenge") ||
-                    lower.contains("cf-chl-") ||
-                    lower.contains("challenge-platform") ||
-                    lower.contains("checking your browser") ||
-                    lower.contains("enable javascript and cookies to continue")
-                if (challenge || it.code == 403 || it.code == 503) {
-                    throw Exception("تعذر الوصول إلى FaselPlus من اتصال الإضافة (HTTP " + it.code + "). قد تكون هناك صفحة حماية مستقلة عن WebView.")
-                }
-                if (!it.isSuccessful) {
-                    throw Exception("تعذر تحميل FaselPlus (HTTP ${it.code}).")
-                }
-                return Jsoup.parse(html, finalUrl)
+                return Jsoup.parse(html, it.request.url.toString())
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (e.message?.contains("طلب تحققًا أمنيًا") == true ||
-                e.message?.contains("HTTP") == true
-            ) throw e
-            throw Exception("تعذر الاتصال بموقع FaselPlus: ${e.message ?: "خطأ شبكة"}")
+            throw Exception("تعذر تحميل صفحة FaselPlus: ${e.message ?: "خطأ شبكة"}")
         }
     }
 
