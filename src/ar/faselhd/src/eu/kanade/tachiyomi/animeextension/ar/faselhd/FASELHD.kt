@@ -59,7 +59,7 @@ class FASELHD : Source() {
                     throw Exception("موقع FaselHD طلب تحققًا أمنيًا من اتصال الإضافة. افتح الموقع من المتصفح، ثم أعد المحاولة لاحقًا. لا يمكن مشاركة جلسة WebView تلقائيًا مع طلبات الإضافة.")
                 }
                 if (!it.isSuccessful) {
-                    throw Exception("تعذر تحميل FaselHD (HTTP \${it.code}).")
+                    throw Exception("تعذر تحميل FaselHD (HTTP ${it.code}).")
                 }
                 return Jsoup.parse(html, finalUrl)
             }
@@ -69,7 +69,7 @@ class FASELHD : Source() {
             if (e.message?.contains("طلب تحققًا أمنيًا") == true ||
                 e.message?.contains("HTTP") == true
             ) throw e
-            throw Exception("تعذر الاتصال بموقع FaselHD: \${e.message ?: "خطأ شبكة"}")
+            throw Exception("تعذر الاتصال بموقع FaselHD: ${e.message ?: "خطأ شبكة"}")
         }
     }
 
@@ -177,11 +177,11 @@ class FASELHD : Source() {
     private fun episodeFrom(element: Element, index: Int, title: String): SEpisode? {
         val href = absolute(element.attr("href"))
         if (href.isBlank()) return null
-        val label = element.text().trim().ifBlank { "الحلقة \${index + 1}" }
+        val label = element.text().trim().ifBlank { "الحلقة ${index + 1}" }
         val number = Regex("""\d+(?:\.\d+)?""").find(label)?.value?.toFloatOrNull() ?: (index + 1).toFloat()
         return SEpisode.create().apply {
             url = href
-            name = "\$title : \$label"
+            name = "$title : $label"
             episode_number = number
         }
     }
@@ -215,7 +215,7 @@ class FASELHD : Source() {
             val quality = Regex("""(1080|720|480|360)""").find(link)?.groupValues?.get(1)?.toIntOrNull()
             Video(
                 videoUrl = link,
-                videoTitle = "\${hoster.hosterName}\${quality?.let { " \$it" } ?: ""}",
+                videoTitle = "${hoster.hosterName}${quality?.let { " $it" } ?: ""}",
                 resolution = quality,
                 headers = Headers.headersOf("User-Agent", userAgent, "Referer", hoster.hosterUrl),
             )
