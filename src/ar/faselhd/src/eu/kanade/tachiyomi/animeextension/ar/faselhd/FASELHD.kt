@@ -91,7 +91,7 @@ class FASELHD : Source() {
         return SAnime.create().apply {
             url = href
             this.title = title
-            thumbnail_url = poster.ifBlank { null }
+            thumbnail_url = poster.takeIf { it.isNotBlank() }
         }
     }
 
@@ -123,14 +123,15 @@ class FASELHD : Source() {
         val doc = document(anime.url)
         return anime.apply {
             title = doc.selectFirst("meta[itemprop=name]")?.attr("content")
-                ?.ifBlank { null } ?: doc.selectFirst("h1")?.text()?.ifBlank { null } ?: title
+                ?.takeIf { it.isNotBlank() } ?: doc.selectFirst("h1")?.text()?.takeIf { it.isNotBlank() } ?: title
             genre = doc.select("span:contains(تصنيف) > a, span:contains(مستوى) > a")
-                .joinToString { it.text() }.ifBlank { null }
-            thumbnail_url = absolute(doc.selectFirst("div.posterImg img.poster")?.attr("src"))
+                .joinToString { it.text() }.takeIf { it.isNotBlank() }
+            val cover = absolute(doc.selectFirst("div.posterImg img.poster")?.attr("src"))
                 .ifBlank {
                     absolute(doc.selectFirst("div.col-xl-2 > div.seasonDiv:nth-child(1) > img")?.attr("data-src"))
-                }.ifBlank { thumbnail_url ?: "" }.ifBlank { null }
-            description = doc.selectFirst("div.singleDesc")?.text()?.ifBlank { null }
+                }.takeIf { it.isNotBlank() }
+            thumbnail_url = cover ?: thumbnail_url
+            description = doc.selectFirst("div.singleDesc")?.text()?.takeIf { it.isNotBlank() }
             initialized = true
         }
     }
