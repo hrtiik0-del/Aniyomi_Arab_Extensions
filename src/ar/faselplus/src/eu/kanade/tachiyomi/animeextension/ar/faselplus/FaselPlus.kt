@@ -252,12 +252,12 @@ class FaselPlus : Source() {
                 .find(info)?.groupValues?.get(1)?.toIntOrNull()
             val bandwidth = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
                 .find(info)?.groupValues?.get(1)?.toLongOrNull()
-            val label = height?.let { "\${it}p" }
-                ?: bandwidth?.let { "\${it / 1000L}kbps" }
+            val label = height?.let { "$it}p" }
+                ?: bandwidth?.let { "$it / 1000L}kbps" }
                 ?: "HLS"
             variants += Video(
                 videoUrl = streamUrl,
-                videoTitle = "\${hoster.hosterName} $label",
+                videoTitle = "$hoster.hosterName} $label",
                 resolution = height,
                 headers = playlistHeaders,
             )
@@ -265,7 +265,7 @@ class FaselPlus : Source() {
         return variants.ifEmpty {
             listOf(Video(
                 videoUrl = playlistUrl,
-                videoTitle = "\${hoster.hosterName} HLS",
+                videoTitle = "$hoster.hosterName} HLS",
                 headers = playlistHeaders,
             ))
         }
