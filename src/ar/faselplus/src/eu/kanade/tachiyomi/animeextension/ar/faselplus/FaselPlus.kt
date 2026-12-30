@@ -50,13 +50,15 @@ class FaselPlus : Source() {
                 val html = it.body.string()
                 val finalUrl = it.request.url.toString()
                 val lower = html.lowercase()
+                // Ignore ordinary Cloudflare scripts and analytics; detect only challenge interstitials.
                 val challenge = lower.contains("just a moment") ||
                     lower.contains("cf-challenge") ||
+                    lower.contains("cf-chl-") ||
                     lower.contains("challenge-platform") ||
                     lower.contains("checking your browser") ||
-                    lower.contains("cloudflare")
+                    lower.contains("enable javascript and cookies to continue")
                 if (challenge || it.code == 403 || it.code == 503) {
-                    throw Exception("موقع FaselPlus طلب تحققًا أمنيًا من اتصال الإضافة. افتح الموقع من المتصفح، ثم أعد المحاولة لاحقًا. لا يمكن مشاركة جلسة WebView تلقائيًا مع طلبات الإضافة.")
+                    throw Exception("تعذر الوصول إلى FaselPlus من اتصال الإضافة (HTTP " + it.code + "). قد تكون هناك صفحة حماية مستقلة عن WebView.")
                 }
                 if (!it.isSuccessful) {
                     throw Exception("تعذر تحميل FaselPlus (HTTP ${it.code}).")
