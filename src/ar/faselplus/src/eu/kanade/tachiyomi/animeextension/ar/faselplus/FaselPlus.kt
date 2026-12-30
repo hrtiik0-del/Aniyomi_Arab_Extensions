@@ -198,7 +198,7 @@ class FaselPlus : Source() {
         val unpackedPlayer = unpackPackedScript(rawPlayer).orEmpty()
         val playerText = (rawPlayer + "\n" + unpackedPlayer).replace("\\/", "/")
         val regex = Regex(
-            """(?i)(?:(?:https?:)?//|/)[^"'\\s<>]+?\\.(?:m3u8|mp4)(?:[?#][^"'\\s<>]*)?""",
+            """(?i)(?:(?:https?:)?//|/)[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:[?#][^"'\\\s<>]*)?""",
         )
         val links = regex.findAll(playerText)
             .map { absolute(it.value, hoster.hosterUrl) }
