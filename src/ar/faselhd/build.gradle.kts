@@ -5,8 +5,8 @@ plugins {
 }
 
 extension {
-    name = "FaselPlus"
-    versionCode = 2
+    name = "FaselHD"
+    versionCode = 1
     contentWarning = ContentWarning.SAFE
 }
 
