@@ -187,25 +187,90 @@ class FaselPlus : Source() {
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val doc = document(hoster.hosterUrl)
-        val text = buildString {
+        val rawPlayer = buildString {
             append(doc.html())
-            doc.select("script").forEach { append('\n').append(it.data()).append('\n').append(it.html()) }
-        }
+            doc.select("script").forEach {
+                append('\n').append(it.data()).append('\n').append(it.html())
+            }
+        }.replace("\\/", "/")
+
+        // The site's player commonly hides the HLS manifest in a packed JavaScript block.
+        val unpackedPlayer = unpackPackedScript(rawPlayer).orEmpty()
+        val playerText = (rawPlayer + "\n" + unpackedPlayer).replace("\\/", "/")
         val regex = Regex(
-            """(?:(?:https?:)?//|/)[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?""",
-            RegexOption.IGNORE_CASE,
+            """(?i)(?:(?:https?:)?//|/)[^"'\\s<>]+?\\.(?:m3u8|mp4)(?:[?#][^"'\\s<>]*)?""",
         )
-        val links = regex.findAll(text).map { absolute(it.value, hoster.hosterUrl) }
+        val links = regex.findAll(playerText)
+            .map { absolute(it.value, hoster.hosterUrl) }
             .filter { it.startsWith("http://") || it.startsWith("https://") }
-            .distinct().toList()
+            .distinct()
+            .toList()
+
         return links.map { link ->
             val quality = Regex("""(1080|720|480|360)""").find(link)?.groupValues?.get(1)?.toIntOrNull()
             Video(
                 videoUrl = link,
-                videoTitle = "${hoster.hosterName}${quality?.let { " $it" } ?: ""}",
+                videoTitle = hoster.hosterName + (quality?.let { " " + it } ?: ""),
                 resolution = quality,
                 headers = Headers.headersOf("User-Agent", userAgent, "Referer", hoster.hosterUrl),
             )
         }
+    }
+
+    /**
+     * Decode the Dean Edwards packer used by the site's embedded player.
+     * This parses the player script and does not bypass site protection.
+     */
+    private fun unpackPackedScript(source: String): String? {
+        val match = PACKED_SCRIPT.find(source) ?: return null
+        var result = unescapePackedJs(match.groupValues[1])
+        val radix = match.groupValues[2].toIntOrNull() ?: return null
+        val count = match.groupValues[3].toIntOrNull() ?: return null
+        val words = match.groupValues[4].split('|')
+        if (radix !in 2..62 || count < 1 || count > 10000) return null
+
+        for (index in count - 1 downTo 0) {
+            val word = words.getOrNull(index)?.takeIf { it.isNotEmpty() } ?: continue
+            val token = encodePackedIndex(index, radix)
+            result = result.replace(Regex("\\b" + Regex.escape(token) + "\\b"), word)
+        }
+        return result
+    }
+
+    private fun unescapePackedJs(value: String): String = buildString {
+        var index = 0
+        while (index < value.length) {
+            if (value[index] == '\\' && index + 1 < value.length) {
+                when (val next = value[index + 1]) {
+                    'n' -> append('\n')
+                    'r' -> append('\r')
+                    't' -> append('\t')
+                    else -> append(next)
+                }
+                index += 2
+            } else {
+                append(value[index])
+                index++
+            }
+        }
+    }
+
+    private fun encodePackedIndex(value: Int, radix: Int): String {
+        if (value == 0) return "0"
+        var remaining = value
+        val encoded = StringBuilder()
+        while (remaining > 0) {
+            encoded.insert(0, PACKED_ALPHABET[remaining % radix])
+            remaining /= radix
+        }
+        return encoded.toString()
+    }
+
+    private companion object {
+        private const val PACKED_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        private val PACKED_SCRIPT = Regex(
+            """eval\(function\(p,a,c,k,e,[a-z]\)\{.*?\}\('(.*?)',(\d+),(\d+),'(.*?)'\.split\('\|'\)""",
+            setOf(RegexOption.DOT_MATCHES_ALL),
+        )
     }
 }
