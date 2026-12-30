@@ -202,6 +202,6 @@ class FaselPlus : Source() {
     }
 
     private companion object {
-        private val VIDEO_REGEX = Regex("""(https?:)?//[^"]+\\.m3u8""")
+        private val VIDEO_REGEX = Regex("""(https?:)?//[^"]+\.m3u8""")
     }
 }
