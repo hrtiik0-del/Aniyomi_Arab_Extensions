@@ -15,6 +15,7 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 class FaselPlus : Source() {
     override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
@@ -46,15 +47,28 @@ class FaselPlus : Source() {
 
     private suspend fun document(url: String): Document {
         try {
-            // Match the known-working FaselHD request path; no challenge bypass or WebView-cookie reuse.
-            val response = client.get(url, requestHeaders, ensureSuccess = false)
-            response.use {
-                val html = it.body.string()
-                if (!it.isSuccessful) {
-                    throw Exception("تعذر تحميل FaselPlus (HTTP ${it.code}).")
+            // The site may temporarily rate-limit requests. Respect Retry-After and retry a small
+            // number of times; this does not bypass Cloudflare or other server-side restrictions.
+            repeat(3) { attempt ->
+                val response = client.get(url, requestHeaders, ensureSuccess = false)
+                if (response.code == 429 && attempt < 2) {
+                    val waitSeconds = response.header("Retry-After")
+                        ?.toLongOrNull()
+                        ?.coerceIn(1L, 30L)
+                        ?: (3L * (attempt + 1))
+                    response.close()
+                    delay(waitSeconds * 1000L)
+                    return@repeat
                 }
-                return Jsoup.parse(html, it.request.url.toString())
+                response.use {
+                    if (!it.isSuccessful) {
+                        throw Exception("تعذر تحميل FaselPlus (HTTP ${it.code}).")
+                    }
+                    val html = it.body.string()
+                    return Jsoup.parse(html, it.request.url.toString())
+                }
             }
+            throw Exception("الخادم يرفض الطلبات المتكررة (HTTP 429). انتظر قليلاً ثم أعد المحاولة.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
