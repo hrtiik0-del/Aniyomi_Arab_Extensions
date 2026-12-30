@@ -20,7 +20,7 @@ class FaselPlus : Source() {
     override fun setupPreferenceScreen(screen: PreferenceScreen) = Unit
     override val name = "FaselPlus"
     override val lang = "ar"
-    override val baseUrl = "https://www.faselhd.cc"
+    override val baseUrl = "https://web12300x.faselhdx.life"
     override val supportsLatest = true
 
     private val userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
