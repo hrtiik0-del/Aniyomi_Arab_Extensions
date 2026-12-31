@@ -80,7 +80,7 @@ class FaselPuls : Source() {
         )
         val link = select("a[href]").firstOrNull { supportedPath.containsMatchIn(it.attr("abs:href")) }
             ?: return null
-        val itemUrl = link.attr("abs:href").takeIf { it.startsWith(baseUrl) } ?: return null
+        val itemUrl = link.attr("abs:href").takeIf { it.startsWith(baseUrl) }?.let(::normalizeEpisodeUrl) ?: return null
         val rawTitle = selectFirst(".h4, h2, h3, .title")?.text()?.trim()
             .takeUnless { it.isNullOrBlank() }
             ?: link.text().trim().ifBlank { link.selectFirst("img[alt]")?.attr("alt")?.trim().orEmpty() }
@@ -143,16 +143,16 @@ class FaselPuls : Source() {
         return anime.apply {
             title = cleanSeriesTitle(doc.selectFirst("h1.title, h1")?.text()?.trim().orEmpty()).ifBlank { title }
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
-            val posterImage = doc.selectFirst(".posterImg img.poster, .posterImg img, img.poster, div.poster img, .poster img, img[data-src], img[src*='wp-content/uploads']")
-            val posterRaw: String = if (posterImage == null) {
-                doc.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.attr("content")?.trim().orEmpty()
-            } else {
-                val candidate = posterImage.attr("data-src").ifBlank { posterImage.attr("data-original") }
-                    .ifBlank { posterImage.attr("data-lazy-src") }
-                    .ifBlank { posterImage.attr("src").let { src -> if (src.contains("blank", true)) "" else src } }
-                if (candidate.isNotBlank()) candidate else {
-                    doc.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.attr("content")?.trim().orEmpty()
-                }
+            val posterImage = doc.selectFirst(".posterImg img.poster")
+                ?: doc.selectFirst(".posterImg img, img.poster, div.poster img, .poster img")
+            val posterRaw: String = posterImage?.let { image ->
+                image.attr("abs:data-src").ifBlank { image.attr("abs:data-original") }
+                    .ifBlank { image.attr("abs:data-lazy-src") }
+                    .ifBlank { image.attr("abs:src").takeUnless { it.contains("blank", true) }.orEmpty() }
+            }.orEmpty().ifBlank {
+                doc.selectFirst("meta[property=og:image][content], meta[name=twitter:image][content]")
+                    ?.attr("abs:content")?.takeIf { it.startsWith("http") }
+                    .orEmpty()
             }
             resolveUrl(posterRaw, anime.url)?.let { thumbnail_url = it }
             status = SAnime.UNKNOWN
@@ -181,15 +181,18 @@ class FaselPuls : Source() {
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val doc = document(episode.url) ?: return emptyList()
-        val servers = doc.select(".tabs-ul li, .tabs-ul a, [onclick], [data-src], iframe[src]")
+        val servers = doc.select(".tabs-ul li[onclick], .tabs-ul a[onclick], .tabs-ul [data-src], .tabs-ul [data-url]")
         val hosters = servers.mapIndexedNotNull { index, item ->
             val raw = listOf("onclick", "href", "data-src", "data-url", "src")
                 .map { item.attr(it) }.filter { it.isNotBlank() }.joinToString(" ")
                 .replace("&amp;", "&").replace("\\\\/", "/")
-            val match = Regex("""(?:https?:)?//[^'")\\s]+video_player\\?[^'")\\s]*player_token=[^'")\\s]*|/?[^'")\\s]*video_player\\?[^'")\\s]*player_token=[^'")\\s]*""", RegexOption.IGNORE_CASE)
+            val match = Regex("""(?:https?:)?//[^'")\\s]*video_player\\?[^'")\\s]*player_token=[^'")\\s]*|/?[^'")\\s]*video_player\\?[^'")\\s]*player_token=[^'")\\s]*""", RegexOption.IGNORE_CASE)
                 .find(raw)?.value ?: return@mapIndexedNotNull null
             val playerUrl = resolveUrl(match, episode.url) ?: return@mapIndexedNotNull null
-            Hoster(hosterUrl = playerUrl, hosterName = item.text().trim().ifBlank { "سيرفر " + (index + 1) })
+            Hoster(
+                hosterUrl = playerUrl,
+                hosterName = item.text().trim().ifBlank { "سيرفر " + (index + 1) },
+            )
         }
         return hosters.distinctBy { it.hosterUrl }
     }
