@@ -143,13 +143,13 @@ class FaselPuls : Source() {
         return anime.apply {
             title = cleanSeriesTitle(doc.selectFirst("h1.title, h1")?.text()?.trim().orEmpty()).ifBlank { title }
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
-            val posterImage = doc.selectFirst("div.poster img, .poster img, img[data-src], img[src*='wp-content/uploads']")
-            val posterRaw: String = if (posterImage == null) {
-                doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim().orEmpty()
-            } else {
-                val candidate = posterImage.attr("data-src").ifBlank { posterImage.attr("data-original") }
-                    .ifBlank { posterImage.attr("src").let { src -> if (src.contains("blank", true)) "" else src } }
-                candidate.ifBlank { doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim().orEmpty() }
+            val posterImage = doc.selectFirst(".posterImg img.poster, .posterImg img, img.poster, div.poster img, .poster img, img[data-src], img[src*='wp-content/uploads']")
+            val posterRaw: String = posterImage?.let { image ->
+                image.attr("data-src").ifBlank { image.attr("data-original") }
+                    .ifBlank { image.attr("data-lazy-src") }
+                    .ifBlank { image.attr("src").let { src -> if (src.contains("blank", true)) "" else src } }
+            }.orEmpty().ifBlank {
+                doc.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.attr("content")?.trim().orEmpty()
             }
             resolveUrl(posterRaw, anime.url)?.let { thumbnail_url = it }
             status = SAnime.UNKNOWN
@@ -158,11 +158,11 @@ class FaselPuls : Source() {
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         val doc = document(anime.url) ?: return emptyList()
-        return doc.select(".epAll a[href*='/episodes/']")
+        return doc.select("#epAll a[href], .epAll a[href]")
             .mapNotNull { link ->
                 val url = link.attr("abs:href")
                 val label = link.text().trim()
-                val number = Regex("""الحلقة\s*(\d+)""").find(label)
+                val number = Regex("""(?:الحلقة\s*)?(\d+)""").find(label)
                     ?.groupValues?.get(1)?.toFloatOrNull()
                     ?: Regex("""-(\d+)/?$""").find(url)?.groupValues?.get(1)?.toFloatOrNull()
                     ?: return@mapNotNull null
