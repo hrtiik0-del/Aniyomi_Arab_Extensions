@@ -53,7 +53,7 @@ class FaselPuls : Source() {
 
     private fun Element.imageUrl(): String? {
         val image = selectFirst("img") ?: return null
-        return image.attr("abs: data-src").ifBlank {
+        return image.attr("abs:data-src").ifBlank {
             image.attr("abs:src")
         }.takeIf { it.startsWith("http") }
     }
