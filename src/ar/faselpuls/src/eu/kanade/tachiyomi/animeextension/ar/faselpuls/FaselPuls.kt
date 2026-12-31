@@ -142,14 +142,14 @@ class FaselPuls : Source() {
             title = cleanSeriesTitle(doc.selectFirst("h1.title, h1")?.text()?.trim().orEmpty()).ifBlank { title }
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
             val posterImage = doc.selectFirst("div.poster img, .poster img, img[data-src], img[src*='wp-content/uploads']")
-            val posterUrl = posterImage?.let { image ->
-                image.attr("abs:data-src").ifBlank { image.attr("abs:data-original") }.ifBlank {
-                    image.attr("abs:src").takeUnless { it.contains("blank", true) }.orEmpty()
+            val posterRaw = posterImage?.let { image ->
+                image.attr("data-src").ifBlank { image.attr("data-original") }.ifBlank {
+                    image.attr("src").takeUnless { it.contains("blank", true) }.orEmpty()
                 }
             }.orEmpty().ifBlank {
                 doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim().orEmpty()
             }
-            if (posterUrl.startsWith("http")) thumbnail_url = posterUrl
+            resolveUrl(posterRaw, anime.url)?.let { thumbnail_url = it }
             status = SAnime.UNKNOWN
         }
     }
