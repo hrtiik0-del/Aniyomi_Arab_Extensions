@@ -60,8 +60,8 @@ class FaselPuls : Source() {
 
     private fun Element.imageUrl(): String? {
         val image = selectFirst("img") ?: return null
-        return image.attr("abs:data-src").ifBlank {
-            image.attr("abs:src")
+        return image.attr("abs:data-src").ifBlank { image.attr("abs:data-original") }.ifBlank {
+            image.attr("abs:src").takeUnless { it.contains("blank", true) }.orEmpty()
         }.let { value -> if (value.startsWith("http")) value else null }
     }
 
@@ -74,8 +74,8 @@ class FaselPuls : Source() {
             .trim()
 
     private fun Element.toAnime(): SAnime? {
-        val link = selectFirst("a[href*='/episodes/']") ?: return null
-        val episodeUrl = link.attr("abs:href").takeIf { it.contains("/episodes/") } ?: return null
+        val link = selectFirst("a[href*='/episodes/'], a[href*='/anime-episodes/'], a[href*='/tvepisodes/'], a[href*='/movies/'], a[href*='/movie/']") ?: return null
+        val episodeUrl = link.attr("abs:href").takeIf { url -> listOf("/episodes/", "/anime-episodes/", "/tvepisodes/", "/movies/", "/movie/").any(url::contains) } ?: return null
         val rawTitle = link.text().trim().ifBlank {
             selectFirst(".h4, h2, h3, .title")?.text()?.trim()
                 ?: selectFirst("img[alt]")?.attr("alt")?.trim().orEmpty()
@@ -101,11 +101,10 @@ class FaselPuls : Source() {
     }
 
     private suspend fun browse(path: String, page: Int): AnimesPage {
-        val url = baseUrl + path + if (page > 1) "/page/$page" else ""
+        val url = if (page > 1) "$baseUrl/episodes/page/$page" else baseUrl + path
         val doc = document(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
-        val hasNext = doc.selectFirst("a.page-link[href*='/page/']") != null &&
-            doc.select("a[href*='/episodes/']").size >= 12
+        val hasNext = doc.selectFirst("a[href*='/page/2'], a.next, .pagination a[rel=next]") != null
         return AnimesPage(items, hasNext)
     }
 
@@ -131,11 +130,15 @@ class FaselPuls : Source() {
         return anime.apply {
             title = cleanSeriesTitle(doc.selectFirst("h1.title, h1")?.text()?.trim().orEmpty()).ifBlank { title }
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
-            val posterImage = doc.selectFirst("div.poster img, .poster img, img[src*='wp-content/uploads']")
-            if (posterImage != null) {
-                val posterUrl = posterImage.attr("abs:src")
-                if (posterUrl.isNotBlank()) thumbnail_url = posterUrl
+            val posterImage = doc.selectFirst("div.poster img, .poster img, img[data-src], img[src*='wp-content/uploads']")
+            val posterUrl = posterImage?.let { image ->
+                image.attr("abs:data-src").ifBlank { image.attr("abs:data-original") }.ifBlank {
+                    image.attr("abs:src").takeUnless { it.contains("blank", true) }.orEmpty()
+                }
+            }.orEmpty().ifBlank {
+                doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim().orEmpty()
             }
+            if (posterUrl.startsWith("http")) thumbnail_url = posterUrl
             status = SAnime.UNKNOWN
         }
     }
