@@ -87,11 +87,13 @@ class FaselPuls : Source() {
         if (rawTitle.isBlank()) return null
         val seriesTitle = cleanSeriesTitle(rawTitle).ifBlank { rawTitle }
         val image = selectFirst("img")
-        val poster = image?.let {
-            it.attr("abs:data-src").ifBlank { it.attr("abs:data-original") }.ifBlank {
-                it.attr("abs:src").takeUnless { src -> src.contains("blank", true) }.orEmpty()
-            }
-        }?.takeIf { it.startsWith("http") }
+        val poster: String? = if (image == null) {
+            null
+        } else {
+            val candidate = image.attr("abs:data-src").ifBlank { image.attr("abs:data-original") }
+                .ifBlank { image.attr("abs:src").let { src -> if (src.contains("blank", true)) "" else src } }
+            if (candidate.startsWith("http")) candidate else null
+        }
         return SAnime.create().apply {
             url = itemUrl
             title = seriesTitle
@@ -142,12 +144,12 @@ class FaselPuls : Source() {
             title = cleanSeriesTitle(doc.selectFirst("h1.title, h1")?.text()?.trim().orEmpty()).ifBlank { title }
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
             val posterImage = doc.selectFirst("div.poster img, .poster img, img[data-src], img[src*='wp-content/uploads']")
-            val posterRaw = posterImage?.let { image ->
-                image.attr("data-src").ifBlank { image.attr("data-original") }.ifBlank {
-                    image.attr("src").takeUnless { it.contains("blank", true) }.orEmpty()
-                }
-            }.orEmpty().ifBlank {
+            val posterRaw: String = if (posterImage == null) {
                 doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim().orEmpty()
+            } else {
+                val candidate = posterImage.attr("data-src").ifBlank { posterImage.attr("data-original") }
+                    .ifBlank { posterImage.attr("src").let { src -> if (src.contains("blank", true)) "" else src } }
+                candidate.ifBlank { doc.selectFirst("meta[property=og:image]")?.attr("content")?.trim().orEmpty() }
             }
             resolveUrl(posterRaw, anime.url)?.let { thumbnail_url = it }
             status = SAnime.UNKNOWN
