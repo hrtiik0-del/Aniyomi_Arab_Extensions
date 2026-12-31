@@ -112,9 +112,11 @@ class FaselPuls : Source() {
         return anime.apply {
             title = doc.selectFirst("h1.title, h1")?.text()?.trim() ?: title
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
-            thumbnail_url = doc.selectFirst("div.poster img, .poster img, img[src*='wp-content/uploads']")?.let {
-                it.attr("abs:src").let { value -> if (value.isNotBlank()) value else null }
-            } ?: thumbnail_url
+            val posterImage = doc.selectFirst("div.poster img, .poster img, img[src*='wp-content/uploads']")
+            if (posterImage != null) {
+                val posterUrl = posterImage.attr("abs:src")
+                if (posterUrl.isNotBlank()) thumbnail_url = posterUrl
+            }
             status = SAnime.UNKNOWN
         }
     }
@@ -133,9 +135,10 @@ class FaselPuls : Source() {
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val episodeDoc = document(hoster.hosterUrl) ?: return emptyList()
-        val playerUrl = episodeDoc.selectFirst("iframe[name=player_iframe]")?.let {
-            it.attr("abs:data-src").ifBlank { it.attr("abs:src") }
-        }?.takeIf { value -> value.isNotBlank() } ?: return emptyList()
+        val playerFrame = episodeDoc.selectFirst("iframe[name=player_iframe]") ?: return emptyList()
+        var playerUrl = playerFrame.attr("abs:data-src")
+        if (playerUrl.isBlank()) playerUrl = playerFrame.attr("abs:src")
+        if (playerUrl.isBlank()) return emptyList()
 
         val playerDoc = document(playerUrl, hoster.hosterUrl) ?: return emptyList()
         val html = playerDoc.html()
