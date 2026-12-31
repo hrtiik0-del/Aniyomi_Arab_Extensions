@@ -117,7 +117,7 @@ class FaselPuls : Source() {
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
         val doc = document(anime.url) ?: throw Exception("FaselPuls: تعذر تحميل صفحة الحلقة")
         return anime.apply {
-            title = doc.selectFirst("h1.title, h1")?.text()?.trim() ?: title
+            title = cleanSeriesTitle(doc.selectFirst("h1.title, h1")?.text()?.trim().orEmpty()).ifBlank { title }
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
             val posterImage = doc.selectFirst("div.poster img, .poster img, img[src*='wp-content/uploads']")
             if (posterImage != null) {
@@ -130,7 +130,7 @@ class FaselPuls : Source() {
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         val doc = document(anime.url) ?: return emptyList()
-        return doc.select(".tabs-ul a[href*='/episodes/']")
+        return doc.select(".epAll a[href*='/episodes/']")
             .mapNotNull { link ->
                 val url = link.attr("abs:href")
                 val label = link.text().trim()
