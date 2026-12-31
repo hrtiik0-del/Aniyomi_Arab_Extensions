@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import extensions.utils.Source
+import extensions.utils.get
 import kotlinx.coroutines.CancellationException
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -28,7 +29,7 @@ class FaselPuls : Source() {
     private val userAgent =
         "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
 
-    private val headers = Headers.headersOf(
+    private val requestHeadersBase = Headers.headersOf(
         "User-Agent", userAgent,
         "Accept-Language", "ar,en-US;q=0.9,en;q=0.8",
     )
@@ -39,7 +40,7 @@ class FaselPuls : Source() {
     )
 
     private suspend fun document(url: String, referer: String? = null): Document? = try {
-        val requestHeaders = headers.newBuilder().apply {
+        val requestHeaders = requestHeadersBase.newBuilder().apply {
             referer?.let { set("Referer", it) }
         }.build()
         val response = client.get(url.toHttpUrl(), requestHeaders)
@@ -110,7 +111,7 @@ class FaselPuls : Source() {
             title = doc.selectFirst("h1.title, h1")?.text()?.trim() ?: title
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
             thumbnail_url = doc.selectFirst("div.poster img, .poster img, img[src*='wp-content/uploads']")?.let {
-                it.attr("abs:src").takeIf(String::isNotBlank)
+                it.attr("abs:src").takeIf { value -> value.isNotBlank() }
             } ?: thumbnail_url
             status = SAnime.UNKNOWN
         }
@@ -132,7 +133,7 @@ class FaselPuls : Source() {
         val episodeDoc = document(hoster.hosterUrl) ?: return emptyList()
         val playerUrl = episodeDoc.selectFirst("iframe[name=player_iframe]")?.let {
             it.attr("abs:data-src").ifBlank { it.attr("abs:src") }
-        }?.takeIf(String::isNotBlank) ?: return emptyList()
+        }?.takeIf { value -> value.isNotBlank() } ?: return emptyList()
 
         val playerDoc = document(playerUrl, hoster.hosterUrl) ?: return emptyList()
         val html = playerDoc.html()
@@ -148,7 +149,7 @@ class FaselPuls : Source() {
                 videoUrl = url,
                 videoTitle = quality?.let { "FaselPuls $it" } ?: "FaselPuls",
                 resolution = quality,
-                headers = headers.newBuilder()
+                headers = requestHeadersBase.newBuilder()
                     .set("Referer", playerUrl)
                     .build(),
             )
