@@ -167,18 +167,26 @@ class FaselPuls : Source() {
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val playerDoc = document(hoster.hosterUrl, hoster.hosterUrl.substringBefore("/video_player"))
             ?: return emptyList()
-        val html = playerDoc.html()
-        val urls = playlistRegex.findAll(html)
-            .map { it.value.replace("&amp;", "&") }
+        val html = playerDoc.html().replace("\\\\/", "/").replace("\\\\u0026", "&")
+        val rawUrls = playlistRegex.findAll(html).map { it.value }
+            .toMutableList()
+        playerDoc.select("source[src], video[src], iframe[src], [data-src]")
+            .forEach { element ->
+                listOf("src", "data-src").forEach { attr ->
+                    val value = element.attr(attr)
+                    if (value.contains(".m3u8", true) || value.contains(".mp4", true)) rawUrls += value
+                }
+            }
+        val urls = rawUrls.mapNotNull { resolveUrl(it, hoster.hosterUrl) }
+            .filter { it.contains(".m3u8", true) || it.contains(".mp4", true) }
             .distinct()
-            .toList()
 
-        return urls.mapNotNull { url ->
-            val quality = Regex("""(360|480|720|1080|1440|2160)""")
-                .find(url.substringBefore('?'))?.groupValues?.get(1)?.toIntOrNull()
+        return urls.map { url ->
+            val quality = Regex("""(2160|1440|1080|720|480|360)(?:p)?""", RegexOption.IGNORE_CASE)
+                .find(url)?.groupValues?.get(1)?.toIntOrNull()
             Video(
                 videoUrl = url,
-                videoTitle = quality?.let { "FaselPuls $it" } ?: hoster.hosterName,
+                videoTitle = quality?.let { "$it p" } ?: hoster.hosterName,
                 resolution = quality,
                 headers = requestHeadersBase.newBuilder()
                     .set("Referer", hoster.hosterUrl)
