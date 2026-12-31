@@ -83,7 +83,7 @@ class FaselPuls : Source() {
         val seriesTitle = cleanSeriesTitle(rawTitle).ifBlank { rawTitle }
 
         return SAnime.create().apply {
-            url = normalizeEpisodeUrl(episodeUrl)
+            url = episodeUrl
             title = seriesTitle
             thumbnail_url = imageUrl()
         }
@@ -97,7 +97,7 @@ class FaselPuls : Source() {
             select("div.postDiv").isNotEmpty() -> select("div.postDiv")
             else -> select("article, .item")
         }
-        return source.mapNotNull { it.toAnime() }.distinctBy { it.url }
+        return source.mapNotNull { it.toAnime() }.distinctBy { normalizeEpisodeUrl(it.url) }
     }
 
     private suspend fun browse(path: String, page: Int): AnimesPage {
