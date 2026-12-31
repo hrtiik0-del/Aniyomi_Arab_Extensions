@@ -145,14 +145,17 @@ class FaselPuls : Source() {
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
             val posterImage = doc.selectFirst(".posterImg img.poster")
                 ?: doc.selectFirst(".posterImg img, img.poster, div.poster img, .poster img")
-            val posterRaw: String = posterImage?.let { image ->
-                image.attr("abs:data-src").ifBlank { image.attr("abs:data-original") }
-                    .ifBlank { image.attr("abs:data-lazy-src") }
-                    .ifBlank { image.attr("abs:src").takeUnless { it.contains("blank", true) }.orEmpty() }
-            }.orEmpty().ifBlank {
+            val posterRaw: String = if (posterImage == null) {
                 doc.selectFirst("meta[property=og:image][content], meta[name=twitter:image][content]")
-                    ?.attr("abs:content")?.takeIf { it.startsWith("http") }
-                    .orEmpty()
+                    ?.attr("abs:content").orEmpty()
+            } else {
+                val candidate = posterImage.attr("abs:data-src").ifBlank { posterImage.attr("abs:data-original") }
+                    .ifBlank { posterImage.attr("abs:data-lazy-src") }
+                    .ifBlank { posterImage.attr("abs:src").let { src -> if (src.contains("blank", true)) "" else src } }
+                if (candidate.isNotBlank()) candidate else {
+                    doc.selectFirst("meta[property=og:image][content], meta[name=twitter:image][content]")
+                        ?.attr("abs:content").orEmpty()
+                }
             }
             resolveUrl(posterRaw, anime.url)?.let { thumbnail_url = it }
             status = SAnime.UNKNOWN
