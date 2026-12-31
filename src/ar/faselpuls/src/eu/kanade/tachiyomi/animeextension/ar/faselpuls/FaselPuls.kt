@@ -144,12 +144,15 @@ class FaselPuls : Source() {
             title = cleanSeriesTitle(doc.selectFirst("h1.title, h1")?.text()?.trim().orEmpty()).ifBlank { title }
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
             val posterImage = doc.selectFirst(".posterImg img.poster, .posterImg img, img.poster, div.poster img, .poster img, img[data-src], img[src*='wp-content/uploads']")
-            val posterRaw: String = posterImage?.let { image ->
-                image.attr("data-src").ifBlank { image.attr("data-original") }
-                    .ifBlank { image.attr("data-lazy-src") }
-                    .ifBlank { image.attr("src").let { src -> if (src.contains("blank", true)) "" else src } }
-            }.orEmpty().ifBlank {
+            val posterRaw: String = if (posterImage == null) {
                 doc.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.attr("content")?.trim().orEmpty()
+            } else {
+                val candidate = posterImage.attr("data-src").ifBlank { posterImage.attr("data-original") }
+                    .ifBlank { posterImage.attr("data-lazy-src") }
+                    .ifBlank { posterImage.attr("src").let { src -> if (src.contains("blank", true)) "" else src } }
+                if (candidate.isNotBlank()) candidate else {
+                    doc.selectFirst("meta[property=og:image], meta[name=twitter:image]")?.attr("content")?.trim().orEmpty()
+                }
             }
             resolveUrl(posterRaw, anime.url)?.let { thumbnail_url = it }
             status = SAnime.UNKNOWN
