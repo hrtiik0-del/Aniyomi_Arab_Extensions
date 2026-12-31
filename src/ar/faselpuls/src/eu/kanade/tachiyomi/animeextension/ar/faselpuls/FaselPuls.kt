@@ -23,7 +23,7 @@ class FaselPuls : Source() {
 
     override val name = "FaselPuls"
     override val lang = "ar"
-    override val baseUrl = "https://web12316x.faselhdx.life"
+    override val baseUrl = "https://www.faselhd.cc"
     override val supportsLatest = true
 
     private val userAgent =
