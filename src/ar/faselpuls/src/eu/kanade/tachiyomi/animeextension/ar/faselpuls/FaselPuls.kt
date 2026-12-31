@@ -39,6 +39,12 @@ class FaselPuls : Source() {
         RegexOption.IGNORE_CASE,
     )
 
+    private fun resolveUrl(raw: String, pageUrl: String): String? {
+        val value = raw.trim().replace("&amp;", "&").replace("\\\\/", "/").trim('\\'', '"')
+        if (value.isBlank() || value.startsWith("javascript:", true) || value == "#") return null
+        return try { pageUrl.toHttpUrl().resolve(value)?.toString() } catch (_: Throwable) { null }
+    }
+
     private suspend fun document(url: String, referer: String? = null): Document? = try {
         val requestHeaders = requestHeadersBase.newBuilder().apply {
             referer?.let { set("Referer", it) }
@@ -150,16 +156,15 @@ class FaselPuls : Source() {
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
         val doc = document(episode.url) ?: return emptyList()
-        val servers = doc.select(".tabs-ul li[onclick]")
+        val servers = doc.select(".tabs-ul li, .tabs-ul a, [onclick], [data-src], iframe[src]")
         val hosters = servers.mapIndexedNotNull { index, item ->
-            val onclick = item.attr("onclick")
-            val playerUrl = Regex("""https?://[^'"]+video_player\?player_token=[^'"]+""")
-                .find(onclick)?.value?.replace("&amp;", "&")
-                ?: return@mapIndexedNotNull null
-            Hoster(
-                hosterUrl = playerUrl,
-                hosterName = item.text().trim().ifBlank { "سيرفر " + (index + 1) },
-            )
+            val raw = listOf("onclick", "href", "data-src", "data-url", "src")
+                .map { item.attr(it) }.filter { it.isNotBlank() }.joinToString(" ")
+                .replace("&amp;", "&").replace("\\\\/", "/")
+            val match = Regex("""(?:https?:)?//[^'")\\s]+video_player\\?[^'")\\s]*player_token=[^'")\\s]*|/?[^'")\\s]*video_player\\?[^'")\\s]*player_token=[^'")\\s]*""", RegexOption.IGNORE_CASE)
+                .find(raw)?.value ?: return@mapIndexedNotNull null
+            val playerUrl = resolveUrl(match, episode.url) ?: return@mapIndexedNotNull null
+            Hoster(hosterUrl = playerUrl, hosterName = item.text().trim().ifBlank { "سيرفر " + (index + 1) })
         }
         return hosters.distinctBy { it.hosterUrl }
     }
