@@ -40,7 +40,7 @@ class FaselPuls : Source() {
     )
 
     private fun resolveUrl(raw: String, pageUrl: String): String? {
-        val value = raw.trim().replace("&amp;", "&").replace("\\\\/", "/").trim('\\'', '"')
+        val value = raw.trim().replace("&amp;", "&").replace("\\\\/", "/").trim().removeSurrounding("'").removeSurrounding("\"")
         if (value.isBlank() || value.startsWith("javascript:", true) || value == "#") return null
         return try { pageUrl.toHttpUrl().resolve(value)?.toString() } catch (_: Throwable) { null }
     }
