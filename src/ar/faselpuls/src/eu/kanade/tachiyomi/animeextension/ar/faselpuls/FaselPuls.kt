@@ -66,7 +66,7 @@ class FaselPuls : Source() {
     }
 
     private fun normalizeEpisodeUrl(url: String): String =
-        url.replace(Regex("-\\d+/?$"), "-1").trimEnd('/')
+        url.replace(Regex("-\\d+/?$"), "").trimEnd('/')
 
     private fun cleanSeriesTitle(title: String): String =
         title.replace(Regex("\\s*[-–—]?\\s*الحلقة\\s*\\d+.*$"), "")
@@ -108,9 +108,9 @@ class FaselPuls : Source() {
         return AnimesPage(items, hasNext)
     }
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage = browse("/episodes", page)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = browse("/main", page)
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = browse("/episodes", page)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = browse("/main", page)
 
     override suspend fun getSearchAnime(
         page: Int,
