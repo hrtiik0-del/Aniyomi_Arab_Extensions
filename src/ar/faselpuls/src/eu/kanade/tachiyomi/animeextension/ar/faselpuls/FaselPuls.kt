@@ -77,7 +77,8 @@ class FaselPuls : Source() {
         val link = selectFirst("a[href*='/episodes/']") ?: return null
         val episodeUrl = link.attr("abs:href").takeIf { it.contains("/episodes/") } ?: return null
         val rawTitle = link.text().trim().ifBlank {
-            selectFirst("h2, h3, .title")?.text()?.trim().orEmpty()
+            selectFirst(".h4, h2, h3, .title")?.text()?.trim()
+                ?: selectFirst("img[alt]")?.attr("alt")?.trim().orEmpty()
         }.ifBlank { return null }
         val seriesTitle = cleanSeriesTitle(rawTitle).ifBlank { rawTitle }
 
