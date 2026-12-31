@@ -56,12 +56,14 @@ class FaselPuls : Source() {
         val image = selectFirst("img") ?: return null
         return image.attr("abs:data-src").ifBlank {
             image.attr("abs:src")
-        }.takeIf { it.startsWith("http") }
+        }.let { value -> if (value.startsWith("http")) value else null }
     }
 
     private fun Element.toAnime(): SAnime? {
         val link = selectFirst("a[href*='/episodes/']") ?: selectFirst("a[href]") ?: return null
-        val url = link.attr("abs:href").takeIf { it.contains("/episodes/") } ?: return null
+        val url = link.attr("abs:href").let { value ->
+            if (value.contains("/episodes/")) value else return null
+        }
         val title = link.text().trim().ifBlank {
             selectFirst("h2, h3, .title")?.text()?.trim().orEmpty()
         }.ifBlank { return null }
@@ -111,7 +113,7 @@ class FaselPuls : Source() {
             title = doc.selectFirst("h1.title, h1")?.text()?.trim() ?: title
             description = doc.selectFirst("meta[name=description]")?.attr("content")?.trim()
             thumbnail_url = doc.selectFirst("div.poster img, .poster img, img[src*='wp-content/uploads']")?.let {
-                it.attr("abs:src").takeIf { value -> value.isNotBlank() }
+                it.attr("abs:src").let { value -> if (value.isNotBlank()) value else null }
             } ?: thumbnail_url
             status = SAnime.UNKNOWN
         }
