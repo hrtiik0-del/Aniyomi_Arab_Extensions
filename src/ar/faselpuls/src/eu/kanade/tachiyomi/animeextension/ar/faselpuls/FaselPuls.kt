@@ -59,18 +59,25 @@ class FaselPuls : Source() {
         }.let { value -> if (value.startsWith("http")) value else null }
     }
 
+    private fun normalizeEpisodeUrl(url: String): String =
+        url.replace(Regex("-\\d+/?$"), "").trimEnd('/')
+
+    private fun cleanSeriesTitle(title: String): String =
+        title.replace(Regex("\\s*[-–—]?\\s*الحلقة\\s*\\d+.*$"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
     private fun Element.toAnime(): SAnime? {
-        val link = selectFirst("a[href*='/episodes/']") ?: selectFirst("a[href]") ?: return null
-        val url = link.attr("abs:href").let { value ->
-            if (value.contains("/episodes/")) value else return null
-        }
-        val title = link.text().trim().ifBlank {
+        val link = selectFirst("a[href*='/episodes/']") ?: return null
+        val episodeUrl = link.attr("abs:href").takeIf { it.contains("/episodes/") } ?: return null
+        val rawTitle = link.text().trim().ifBlank {
             selectFirst("h2, h3, .title")?.text()?.trim().orEmpty()
         }.ifBlank { return null }
+        val seriesTitle = cleanSeriesTitle(rawTitle).ifBlank { rawTitle }
 
         return SAnime.create().apply {
-            this.url = url
-            this.title = title
+            url = normalizeEpisodeUrl(episodeUrl)
+            title = seriesTitle
             thumbnail_url = imageUrl()
         }
     }
@@ -121,26 +128,45 @@ class FaselPuls : Source() {
         }
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> =
-        listOf(
-            SEpisode.create().apply {
-                url = anime.url
-                name = anime.title
-                episode_number = 1f
-            },
-        )
+    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+        val doc = document(anime.url) ?: return emptyList()
+        return doc.select(".tabs-ul a[href*='/episodes/']")
+            .mapNotNull { link ->
+                val url = link.attr("abs:href")
+                val label = link.text().trim()
+                val number = Regex("""الحلقة\s*(\d+)""").find(label)
+                    ?.groupValues?.get(1)?.toFloatOrNull()
+                    ?: Regex("""-(\d+)/?$""").find(url)?.groupValues?.get(1)?.toFloatOrNull()
+                    ?: return@mapNotNull null
+                SEpisode.create().apply {
+                    this.url = url
+                    name = label.ifBlank { "الحلقة " + number.toInt() }
+                    episode_number = number
+                }
+            }
+            .distinctBy { it.url }
+            .sortedBy { it.episode_number }
+    }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> =
-        listOf(Hoster(hosterUrl = episode.url, hosterName = "FaselPuls"))
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+        val doc = document(episode.url) ?: return emptyList()
+        val servers = doc.select(".tabs-ul li[onclick]")
+        val hosters = servers.mapIndexedNotNull { index, item ->
+            val onclick = item.attr("onclick")
+            val playerUrl = Regex("""https?://[^'"]+video_player\?player_token=[^'"]+""")
+                .find(onclick)?.value?.replace("&amp;", "&")
+                ?: return@mapIndexedNotNull null
+            Hoster(
+                hosterUrl = playerUrl,
+                hosterName = item.text().trim().ifBlank { "سيرفر " + (index + 1) },
+            )
+        }
+        return hosters.distinctBy { it.hosterUrl }
+    }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val episodeDoc = document(hoster.hosterUrl) ?: return emptyList()
-        val playerFrame = episodeDoc.selectFirst("iframe[name=player_iframe]") ?: return emptyList()
-        var playerUrl = playerFrame.attr("abs:data-src")
-        if (playerUrl.isBlank()) playerUrl = playerFrame.attr("abs:src")
-        if (playerUrl.isBlank()) return emptyList()
-
-        val playerDoc = document(playerUrl, hoster.hosterUrl) ?: return emptyList()
+        val playerDoc = document(hoster.hosterUrl, hoster.hosterUrl.substringBefore("/video_player"))
+            ?: return emptyList()
         val html = playerDoc.html()
         val urls = playlistRegex.findAll(html)
             .map { it.value.replace("&amp;", "&") }
@@ -152,10 +178,10 @@ class FaselPuls : Source() {
                 .find(url.substringBefore('?'))?.groupValues?.get(1)?.toIntOrNull()
             Video(
                 videoUrl = url,
-                videoTitle = quality?.let { "FaselPuls $it" } ?: "FaselPuls",
+                videoTitle = quality?.let { "FaselPuls $it" } ?: hoster.hosterName,
                 resolution = quality,
                 headers = requestHeadersBase.newBuilder()
-                    .set("Referer", playerUrl)
+                    .set("Referer", hoster.hosterUrl)
                     .build(),
             )
         }
