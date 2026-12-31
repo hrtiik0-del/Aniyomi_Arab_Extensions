@@ -23,7 +23,7 @@ class FaselPuls : Source() {
 
     override val name = "FaselPuls"
     override val lang = "ar"
-    override val baseUrl = "https://www.faselhd.cc"
+    override val baseUrl = "https://web123118x.faselhdx.life"
     override val supportsLatest = true
 
     private val userAgent =
@@ -66,7 +66,7 @@ class FaselPuls : Source() {
     }
 
     private fun normalizeEpisodeUrl(url: String): String =
-        url.replace(Regex("-\\d+/?$"), "").trimEnd('/')
+        url.replace(Regex("-\\d+/?$"), "-1").trimEnd('/')
 
     private fun cleanSeriesTitle(title: String): String =
         title.replace(Regex("\\s*[-–—]?\\s*الحلقة\\s*\\d+.*$"), "")
@@ -89,8 +89,13 @@ class FaselPuls : Source() {
     }
 
     private fun Document.cards(): List<SAnime> {
-        val cards = select("div.postDiv")
-        val source = if (cards.isNotEmpty()) cards else select("article, .item")
+        val cards = select(".epDivHome")
+        val source = when {
+            cards.isNotEmpty() -> cards
+            select(".epHomeContent").isNotEmpty() -> select(".epHomeContent")
+            select("div.postDiv").isNotEmpty() -> select("div.postDiv")
+            else -> select("article, .item")
+        }
         return source.mapNotNull { it.toAnime() }.distinctBy { it.url }
     }
 
