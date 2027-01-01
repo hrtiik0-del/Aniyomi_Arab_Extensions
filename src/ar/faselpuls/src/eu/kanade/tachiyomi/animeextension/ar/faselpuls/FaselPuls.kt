@@ -23,7 +23,7 @@ class FaselPuls : Source() {
 
     override val name = "FaselPuls"
     override val lang = "ar"
-    override val baseUrl = "https://web123118x.faselhdx.life"
+    override val baseUrl = "https://www.faselhd.cc"
     override val supportsLatest = true
 
     private val userAgent =
@@ -123,7 +123,7 @@ class FaselPuls : Source() {
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = browse("/main", page)
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = browse("/main", page)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = browse("/most_recent", page)
 
     override suspend fun getSearchAnime(
         page: Int,
