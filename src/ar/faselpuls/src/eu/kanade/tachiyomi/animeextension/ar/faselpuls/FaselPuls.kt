@@ -75,55 +75,69 @@ class FaselPuls : Source() {
 
     private fun Element.toAnime(): SAnime? {
         val supportedPath = Regex(
-            """/(episodes|anime-episodes|tvepisodes|movies|movie|asian-movies|foreign-movies|indian-movies|anime|series|asian-series|foreign-series|programs|shows)/""",
+            """/(episodes|episode|anime-episodes|tvepisodes|movies|movie|asian-movies|foreign-movies|indian-movies|anime|series|asian-series|foreign-series|programs|shows|tvshows)/""",
             RegexOption.IGNORE_CASE,
         )
-        val link = select("a[href]").firstOrNull { supportedPath.containsMatchIn(it.attr("abs:href")) }
-            ?: return null
-        val itemUrl = link.attr("abs:href").takeIf { it.startsWith(baseUrl) }?.let(::normalizeEpisodeUrl) ?: return null
+        val ownLink = if (tagName().equals("a", ignoreCase = true) && hasAttr("href")) this else null
+        val candidates = mutableListOf<Element>()
+        ownLink?.let(candidates::add)
+        candidates.addAll(select("a[href]"))
+        val link = candidates.firstOrNull {
+            val href = it.attr("abs:href")
+            href.startsWith(baseUrl) && supportedPath.containsMatchIn(href)
+        } ?: candidates.firstOrNull {
+            it.attr("abs:href").startsWith(baseUrl)
+        } ?: return null
+
+        val rawUrl = link.attr("abs:href")
+        val itemUrl = rawUrl.takeIf { it.startsWith(baseUrl) }?.let(::normalizeEpisodeUrl) ?: return null
+        val image = (if (link.tagName().equals("img", ignoreCase = true)) link else link.selectFirst("img"))
+            ?: selectFirst("img")
         val rawTitle = selectFirst(".h4, h2, h3, .title")?.text()?.trim()
             .takeUnless { it.isNullOrBlank() }
-            ?: link.text().trim().ifBlank { link.selectFirst("img[alt]")?.attr("alt")?.trim().orEmpty() }
+            ?: link.text().trim().ifBlank { image?.attr("alt")?.trim().orEmpty() }
         if (rawTitle.isBlank()) return null
-        val seriesTitle = cleanSeriesTitle(rawTitle).ifBlank { rawTitle }
-        val image = selectFirst("img")
-        val poster: String? = if (image == null) {
-            null
-        } else {
-            val candidate = image.attr("abs:data-src").ifBlank { image.attr("abs:data-original") }
-                .ifBlank { image.attr("abs:src").let { src -> if (src.contains("blank", true)) "" else src } }
-            if (candidate.startsWith("http")) candidate else null
-        }
+
         return SAnime.create().apply {
             url = itemUrl
-            title = seriesTitle
-            thumbnail_url = poster
+            title = cleanSeriesTitle(rawTitle).ifBlank { rawTitle }
+            thumbnail_url = image?.let {
+                it.attr("abs:data-src").ifBlank { it.attr("abs:data-original") }
+                    .ifBlank { it.attr("abs:data-lazy-src") }
+                    .ifBlank { it.attr("abs:data-original-src") }
+                    .ifBlank { it.attr("abs:src").takeUnless { src -> src.contains("blank", true) }.orEmpty() }
+                    .takeIf { src -> src.startsWith("http") }
+            }
         }
     }
 
     private fun Document.cards(): List<SAnime> {
+        // Current FaselHD listings also use #postList .col-xl-2 cards.
         val source = select(
-            ".epDivHome, .epHomeContent, .slideCats, .movieDivHome, .seriesDivHome, .animeDivHome, div.postDiv, article, .item",
+            "#postList div.col-xl-2, #postList .col-xl-2, .epDivHome, .epHomeContent, .slideCats, .movieDivHome, .seriesDivHome, .animeDivHome, div.postDiv, article, .item",
         )
-        val items = source.mapNotNull { it.toAnime() }
-        return items.distinctBy { it.url.substringBefore("?").trimEnd('/') }
+        return source.mapNotNull { it.toAnime() }
+            .distinctBy { it.url.substringBefore("?").trimEnd('/') }
     }
 
-    private suspend fun browse(path: String, page: Int): AnimesPage {
+    private suspend fun browse(path: String, page: Int, pagedFromFirstPage: Boolean = false): AnimesPage {
         val url = when {
+            pagedFromFirstPage -> "$baseUrl$path/page/$page"
             page > 1 && path == "/main" -> "$baseUrl/episodes/page/$page"
             page > 1 -> "$baseUrl$path/page/$page"
             else -> baseUrl + path
         }
         val doc = document(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
-        val hasNext = doc.selectFirst("a[href*='/page/2'], a.next, .pagination a[rel=next]") != null
+        val hasNext = doc.selectFirst(
+            "ul.pagination li.active + li a.page-link, a[href*='/page/\${page + 1}'], a.next, .pagination a[rel=next]",
+        ) != null
         return AnimesPage(items, hasNext)
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = browse("/main", page)
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = browse("/most_recent", page)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = browse("/most_recent", page, pagedFromFirstPage = true)
 
     override suspend fun getSearchAnime(
         page: Int,
