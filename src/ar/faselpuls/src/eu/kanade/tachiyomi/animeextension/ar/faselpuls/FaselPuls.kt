@@ -130,7 +130,7 @@ class FaselPuls : Source() {
         val doc = document(url) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
         val hasNext = doc.selectFirst(
-            "ul.pagination li.active + li a.page-link, a[href*='/page/\${page + 1}'], a.next, .pagination a[rel=next]",
+            "ul.pagination li.active + li a.page-link, a.next, .pagination a[rel=next]",
         ) != null
         return AnimesPage(items, hasNext)
     }
