@@ -7,15 +7,18 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.HttpException
 import extensions.utils.Source
 import extensions.utils.get
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
+import kotlin.time.Duration.Companion.seconds
 
 class FaselPuls : Source() {
 
@@ -32,6 +35,7 @@ class FaselPuls : Source() {
     private val requestHeadersBase = Headers.headersOf(
         "User-Agent", userAgent,
         "Accept-Language", "ar,en-US;q=0.9,en;q=0.8",
+        "Referer", "$baseUrl/",
     )
 
     private val playlistRegex = Regex(
@@ -45,17 +49,39 @@ class FaselPuls : Source() {
         return try { pageUrl.toHttpUrl().resolve(value)?.toString() } catch (_: Throwable) { null }
     }
 
-    private suspend fun document(url: String, referer: String? = null): Document? = try {
+    private suspend fun document(url: String, referer: String? = null): Document? {
         val requestHeaders = requestHeadersBase.newBuilder().apply {
             referer?.let { set("Referer", it) }
         }.build()
-        val response = client.get(url.toHttpUrl(), requestHeaders)
-        if (response.code == 429) return null
-        Jsoup.parse(response.body.string(), response.request.url.toString())
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Throwable) {
-        null
+
+        for (attempt in 0..2) {
+            try {
+                val response = client.get(url.toHttpUrl(), requestHeaders)
+                if (response.code == 429) {
+                    response.close()
+                    if (attempt < 2) {
+                        delay(2.seconds * (attempt + 1))
+                        continue
+                    }
+                    return null
+                }
+                return response.use {
+                    if (!it.isSuccessful) return@use null
+                    Jsoup.parse(it.body.string(), it.request.url.toString())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                if (e.code == 429 && attempt < 2) {
+                    delay(2.seconds * (attempt + 1))
+                    continue
+                }
+                return null
+            } catch (_: Throwable) {
+                return null
+            }
+        }
+        return null
     }
 
     private fun Element.imageUrl(): String? {
