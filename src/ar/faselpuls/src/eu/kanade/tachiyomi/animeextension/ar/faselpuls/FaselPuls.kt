@@ -96,11 +96,16 @@ class FaselPuls : Source() {
             .ifBlank { element.text().trim() }
             .ifBlank { return null }
         val itemUrl = link.absUrl("href").takeIf { it.startsWith("http") } ?: return null
-        val posterRaw = image?.let {
-            listOf("data-src", "data-original", "data-lazy-src", "src")
-                .asSequence()
-                .map { attr -> it.attr(attr) }
-                .firstOrNull { value -> value.isNotBlank() && !value.contains("blank", true) }
+        var posterRaw: String? = null
+        if (image != null) {
+            val imageAttributes = arrayOf("data-src", "data-original", "data-lazy-src", "src")
+            for (attribute in imageAttributes) {
+                val candidate: String = image.attr(attribute)
+                if (candidate.isNotBlank() && !candidate.contains("blank", ignoreCase = true)) {
+                    posterRaw = candidate
+                    break
+                }
+            }
         }
         val poster = posterRaw?.let { resolveUrl(it, itemUrl) }
 
