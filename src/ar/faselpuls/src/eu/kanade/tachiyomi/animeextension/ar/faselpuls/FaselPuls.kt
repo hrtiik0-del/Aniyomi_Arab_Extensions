@@ -66,6 +66,16 @@ class FaselPuls : Source() {
         }.let { value -> if (value.startsWith("http")) value else null }
     }
 
+    private fun sitePath(rawUrl: String, pageUrl: String): String? {
+        val resolved = resolveUrl(rawUrl, pageUrl) ?: return null
+        return try {
+            val url = resolved.toHttpUrl()
+            url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun normalizeEpisodeUrl(url: String): String =
         url.replace(Regex("-\\d+/?$"), "").trimEnd('/')
 
@@ -177,25 +187,23 @@ class FaselPuls : Source() {
                     val rawUrl = element.selectFirst("span#liskSh")?.text()?.trim()
                         .orEmpty()
                         .ifBlank { element.selectFirst("a[href]")?.attr("href").orEmpty() }
-                    val episodeUrl = resolveUrl(rawUrl, anime.url) ?: return@mapNotNull null
+                    val episodePath = sitePath(rawUrl, anime.url) ?: return@mapNotNull null
                     SEpisode.create().apply {
-                        url = episodeUrl
+                        url = episodePath
                         name = "مشاهدة"
                     }
                 }
             }
 
-            return elements.map { element ->
-                val episodeUrl = element.absUrl("href").ifBlank {
-                    resolveUrl(element.attr("href"), anime.url).orEmpty()
-                }
+            return elements.mapNotNull { element ->
+                val episodePath = sitePath(element.attr("href"), anime.url) ?: return@mapNotNull null
                 SEpisode.create().apply {
-                    url = episodeUrl
+                    url = episodePath
                     name = element.text().trim()
                     episode_number = Regex("""\d+(?:\.\d+)?""")
                         .find(element.text())?.value?.toFloatOrNull() ?: -1f
                 }
-            }.filter { it.url.isNotBlank() }.reversed()
+            }.reversed()
         }
 
         val episodes = mutableListOf<SEpisode>()
@@ -204,21 +212,17 @@ class FaselPuls : Source() {
                 doc
             } else {
                 val onclick = season.selectFirst("div.seasonDiv")?.attr("onclick").orEmpty()
-                val seasonPath = Regex("""['"]([^'"]+)['"]""")
+                val seasonPathRaw = Regex("""['"]([^'"]+)['"]""")
                     .find(onclick)?.groupValues?.get(1) ?: continue
-                val seasonUrl = resolveUrl(seasonPath, anime.url) ?: continue
+                val seasonUrl = resolveUrl(seasonPathRaw, anime.url) ?: continue
                 document(seasonUrl)
             }
 
             val seasonName = seasonDocument.select("div.seasonDiv.active > div.title").text().trim()
             seasonDocument.select("div.epAll a").forEach { element ->
-                val episodeUrl = element.absUrl("href").ifBlank {
-                    resolveUrl(element.attr("href"), seasonDocument.location()).orEmpty()
-                }
-                if (episodeUrl.isBlank()) return@forEach
-
+                val episodePath = sitePath(element.attr("href"), seasonDocument.location()) ?: return@forEach
                 episodes += SEpisode.create().apply {
-                    url = episodeUrl
+                    url = episodePath
                     name = listOf(seasonName, element.text().trim())
                         .filter { it.isNotBlank() }
                         .joinToString(" : ")
@@ -232,14 +236,14 @@ class FaselPuls : Source() {
     }
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val doc = document(episode.url)
+        val episodeUrl = if (episode.url.startsWith("http", true)) episode.url else "$baseUrl${episode.url}"
+        val doc = document(episodeUrl)
         val serverUrlRegex = Regex("""['"](https?://[^'"]+)['"]""", RegexOption.IGNORE_CASE)
 
         return doc.select("li:contains(سيرفر)").mapNotNull { element ->
             val rawUrl = serverUrlRegex.find(element.attr("onclick"))
                 ?.groupValues?.get(1)
                 ?: return@mapNotNull null
-
             Hoster(
                 hosterUrl = rawUrl,
                 hosterName = element.text().trim().ifBlank { "سيرفر" },
