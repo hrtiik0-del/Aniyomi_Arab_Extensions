@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import okhttp3.CacheControl
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -85,17 +86,23 @@ class FaselPuls : Source() {
             .trim()
 
     private fun animeFromElement(element: Element): SAnime? {
-        val image = element.selectFirst("div.imgdiv-class img") ?: element.selectFirst("img")
+        val link = if (element.tagName() == "a") element else element.selectFirst("a[href]")
             ?: return null
-        val title = image.attr("alt").trim()
+        val image = element.selectFirst("img") ?: link.selectFirst("img")
+        val title = element.selectFirst(".h1, .h4, .h5, .title")?.text()?.trim()
+            .orEmpty()
+            .ifBlank { image?.attr("alt")?.trim().orEmpty() }
+            .ifBlank { link.text().trim() }
             .ifBlank { element.text().trim() }
             .ifBlank { return null }
-        val itemUrl = element.absUrl("href").takeIf { it.startsWith(baseUrl) } ?: return null
-        val poster = listOf("data-src", "data-original", "data-lazy-src", "src")
-            .asSequence()
-            .map { image.attr(it) }
-            .firstOrNull { it.isNotBlank() && !it.contains("blank", true) }
-            ?.let { value -> resolveUrl(value, itemUrl) }
+        val itemUrl = link.absUrl("href").takeIf { it.startsWith("http") } ?: return null
+        val posterRaw = image?.let {
+            listOf("data-src", "data-original", "data-lazy-src", "src")
+                .asSequence()
+                .map { attr -> it.attr(attr) }
+                .firstOrNull { value -> value.isNotBlank() && !value.contains("blank", true) }
+        }
+        val poster = posterRaw?.let { resolveUrl(it, itemUrl) }
 
         return SAnime.create().apply {
             url = itemUrl
@@ -105,7 +112,12 @@ class FaselPuls : Source() {
     }
 
     private fun Document.cards(): List<SAnime> =
-        select("div#postList div.col-xl-2 a[href]")
+        select(
+            "div#postList div.postDiv, div#postList div.col-xl-2, " +
+                "div.postDiv, .blockMovie, .epDivHome, article, " +
+                "#homeSlide .swiper-slide, section#blockList .postDiv, " +
+                "section#blockList .blockMovie, .itemviews .postDiv",
+        )
             .mapNotNull(::animeFromElement)
             .distinctBy { it.url.substringBefore("?").trimEnd('/') }
 
@@ -117,10 +129,10 @@ class FaselPuls : Source() {
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage =
-        browse("/anime/page/$page")
+        browse(if (page == 1) "/main" else "/anime/page/$page")
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage =
-        browse("/most_recent/page/$page")
+        browse(if (page == 1) "/most_recent" else "/most_recent/page/$page")
 
     override suspend fun getSearchAnime(
         page: Int,
@@ -129,7 +141,8 @@ class FaselPuls : Source() {
     ): AnimesPage {
         if (query.isBlank()) return getPopularAnime(page)
         val q = URLEncoder.encode(query.trim(), "UTF-8")
-        val doc = document("$baseUrl/page/$page?s=$q") ?: return AnimesPage(emptyList(), false)
+        val searchUrl = if (page == 1) "$baseUrl/?s=$q" else "$baseUrl/page/$page/?s=$q"
+        val doc = document(searchUrl) ?: return AnimesPage(emptyList(), false)
         val items = doc.cards()
         val hasNext = doc.selectFirst("ul.pagination li.active + li a.page-link") != null
         return AnimesPage(items, hasNext)
