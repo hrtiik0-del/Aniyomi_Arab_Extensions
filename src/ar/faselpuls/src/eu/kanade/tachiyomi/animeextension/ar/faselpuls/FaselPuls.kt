@@ -7,7 +7,6 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.HttpException
 import extensions.utils.Source
 import extensions.utils.get
 import kotlinx.coroutines.CancellationException
@@ -51,23 +50,13 @@ class FaselPuls : Source() {
     }
 
     private suspend fun document(url: String, referer: String? = null): Document {
-        repeat(3) { attempt ->
-            try {
-                return client.get(
-                    url,
-                    requestHeaders(referer),
-                    CacheControl.FORCE_NETWORK,
-                ).use { response ->
-                    Jsoup.parse(response.body.string(), response.request.url.toString())
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: HttpException) {
-                if (e.code != 429 || attempt == 2) throw e
-                delay(3.seconds * (attempt + 1))
-            }
+        return client.get(
+            url,
+            requestHeaders(referer),
+            CacheControl.FORCE_NETWORK,
+        ).use { response ->
+            Jsoup.parse(response.body.string(), response.request.url.toString())
         }
-        throw IllegalStateException("FaselPuls: تعذر تحميل الصفحة بعد إعادة المحاولة")
     }
 
     private fun Element.imageUrl(): String? {
