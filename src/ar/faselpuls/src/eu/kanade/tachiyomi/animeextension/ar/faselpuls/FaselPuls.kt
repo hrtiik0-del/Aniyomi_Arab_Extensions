@@ -7,11 +7,11 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.network.HttpException
 import extensions.utils.Source
 import extensions.utils.get
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
@@ -29,14 +29,11 @@ class FaselPuls : Source() {
     override val baseUrl = "https://www.faselhd.cc"
     override val supportsLatest = true
 
-    private val userAgent =
-        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
-
-    private val requestHeadersBase = Headers.headersOf(
-        "User-Agent", userAgent,
-        "Accept-Language", "ar,en-US;q=0.9,en;q=0.8",
-        "Referer", "$baseUrl/",
-    )
+    private fun requestHeaders(referer: String? = null): Headers =
+        headers.newBuilder()
+            .set("Referer", referer ?: "$baseUrl/")
+            .set("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+            .build()
 
     private val playlistRegex = Regex(
         """https?://[^\s"'<>\\]+?\.m3u8(?:\?[^\s"'<>\\]*)?""",
@@ -49,39 +46,54 @@ class FaselPuls : Source() {
         return try { pageUrl.toHttpUrl().resolve(value)?.toString() } catch (_: Throwable) { null }
     }
 
-    private suspend fun document(url: String, referer: String? = null): Document? {
-        val requestHeaders = requestHeadersBase.newBuilder().apply {
-            referer?.let { set("Referer", it) }
-        }.build()
+    private suspend fun document(url: String, referer: String? = null): Document {
+        val requestHeaders = requestHeaders(referer)
 
         for (attempt in 0..2) {
             try {
-                val response = client.get(url.toHttpUrl(), requestHeaders)
+                val response = client.get(
+                    url.toHttpUrl(),
+                    requestHeaders,
+                    CacheControl.FORCE_NETWORK,
+                    ensureSuccess = false,
+                )
                 if (response.code == 429) {
                     response.close()
                     if (attempt < 2) {
                         delay(2.seconds * (attempt + 1))
                         continue
                     }
-                    return null
+                    throw IllegalStateException("FaselPuls: الموقع أعاد HTTP 429")
+                }
+                if (!response.isSuccessful) {
+                    val code = response.code
+                    response.close()
+                    throw IllegalStateException("FaselPuls: الموقع أعاد HTTP $code")
                 }
                 return response.use {
-                    if (!it.isSuccessful) return@use null
-                    Jsoup.parse(it.body.string(), it.request.url.toString())
+                    val html = it.body.string()
+                    val parsed = Jsoup.parse(html, it.request.url.toString())
+                    val pageTitle = parsed.title()
+                    if (pageTitle.contains("just a moment", true) ||
+                        pageTitle.contains("attention required", true)
+                    ) {
+                        throw IllegalStateException("FaselPuls: الموقع لم يسمح بتحميل الصفحة")
+                    }
+                    parsed
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: HttpException) {
-                if (e.code == 429 && attempt < 2) {
+            } catch (e: IllegalStateException) {
+                throw e
+            } catch (e: Throwable) {
+                if (attempt < 2) {
                     delay(2.seconds * (attempt + 1))
-                    continue
+                } else {
+                    throw IllegalStateException("FaselPuls: تعذر الاتصال بالموقع", e)
                 }
-                return null
-            } catch (_: Throwable) {
-                return null
             }
         }
-        return null
+        throw IllegalStateException("FaselPuls: تعذر تحميل الصفحة")
     }
 
     private fun Element.imageUrl(): String? {
@@ -236,9 +248,7 @@ class FaselPuls : Source() {
                 videoUrl = url,
                 videoTitle = quality?.let { "$it p" } ?: hoster.hosterName,
                 resolution = quality,
-                headers = requestHeadersBase.newBuilder()
-                    .set("Referer", hoster.hosterUrl)
-                    .build(),
+                headers = requestHeaders(hoster.hosterUrl),
             )
         }
     }
