@@ -7,13 +7,13 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.network.HttpException
 import extensions.utils.Source
 import extensions.utils.get
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import okhttp3.CacheControl
 import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -28,6 +28,9 @@ class FaselPuls : Source() {
     override val lang = "ar"
     override val baseUrl = "https://www.faselhd.cc"
     override val supportsLatest = true
+
+    override fun headersBuilder(): Headers.Builder =
+        super.headersBuilder().add("Referer", "$baseUrl/")
 
     private fun requestHeaders(referer: String? = null): Headers =
         headers.newBuilder()
@@ -47,53 +50,23 @@ class FaselPuls : Source() {
     }
 
     private suspend fun document(url: String, referer: String? = null): Document {
-        val requestHeaders = requestHeaders(referer)
-
-        for (attempt in 0..2) {
+        repeat(3) { attempt ->
             try {
-                val response = client.get(
-                    url.toHttpUrl(),
-                    requestHeaders,
+                return client.get(
+                    url,
+                    requestHeaders(referer),
                     CacheControl.FORCE_NETWORK,
-                    ensureSuccess = false,
-                )
-                if (response.code == 429) {
-                    response.close()
-                    if (attempt < 2) {
-                        delay(2.seconds * (attempt + 1))
-                        continue
-                    }
-                    throw IllegalStateException("FaselPuls: الموقع أعاد HTTP 429")
-                }
-                if (!response.isSuccessful) {
-                    val code = response.code
-                    response.close()
-                    throw IllegalStateException("FaselPuls: الموقع أعاد HTTP $code")
-                }
-                return response.use {
-                    val html = it.body.string()
-                    val parsed = Jsoup.parse(html, it.request.url.toString())
-                    val pageTitle = parsed.title()
-                    if (pageTitle.contains("just a moment", true) ||
-                        pageTitle.contains("attention required", true)
-                    ) {
-                        throw IllegalStateException("FaselPuls: الموقع لم يسمح بتحميل الصفحة")
-                    }
-                    parsed
+                ).use { response ->
+                    Jsoup.parse(response.body.string(), response.request.url.toString())
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: IllegalStateException) {
-                throw e
-            } catch (e: Throwable) {
-                if (attempt < 2) {
-                    delay(2.seconds * (attempt + 1))
-                } else {
-                    throw IllegalStateException("FaselPuls: تعذر الاتصال بالموقع", e)
-                }
+            } catch (e: HttpException) {
+                if (e.code != 429 || attempt == 2) throw e
+                delay(3.seconds * (attempt + 1))
             }
         }
-        throw IllegalStateException("FaselPuls: تعذر تحميل الصفحة")
+        throw IllegalStateException("FaselPuls: تعذر تحميل الصفحة بعد إعادة المحاولة")
     }
 
     private fun Element.imageUrl(): String? {
