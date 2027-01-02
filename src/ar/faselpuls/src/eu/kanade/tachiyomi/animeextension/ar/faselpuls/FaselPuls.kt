@@ -254,7 +254,7 @@ class FaselPuls : Source() {
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         // Match the reference FaselHD request flow: the player page is requested
         // with the source's root Referer, not the player URL as its own Referer.
-        val playerDoc = document(hoster.hosterUrl) 
+        val playerDoc = document(hoster.hosterUrl)
         val scriptData = playerDoc.select(
             "script:containsData(video), script:containsData(mainPlayer)",
         ).joinToString("\n") { it.data() }
@@ -264,7 +264,7 @@ class FaselPuls : Source() {
             .replace("&amp;", "&")
 
         val rawUrls = playlistRegex.findAll(html)
-            .map { it.value.trim().removeSurrounding("\\\"") }
+            .map { it.value.trim().removeSurrounding("\"") }
             .toList()
 
         val urls = rawUrls.mapNotNull { raw ->
