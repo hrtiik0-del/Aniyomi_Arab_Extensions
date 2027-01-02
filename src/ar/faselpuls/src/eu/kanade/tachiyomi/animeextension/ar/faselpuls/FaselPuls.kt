@@ -168,65 +168,83 @@ class FaselPuls : Source() {
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         val doc = document(anime.url)
-        val episodeLinks = linkedMapOf<String, Pair<String, String>>()
+        val seasonCards = doc.select("#seasonList div.col-xl-2")
 
-        // Keep the same primary container used by the working Cloudstream source,
-        // while accepting the equivalent class and common lazy-link attributes.
-        val candidates = doc.select(
-            "div#epAll a, #epAll a, .epAll a, [id*=epAll] a, " +
-                ".episodes a, .episode-list a, .episodesList a",
-        )
-
-        candidates.forEach { link ->
-            val onclick = link.attr("onclick")
-            val rawHref = link.attr("href").ifBlank {
-                link.attr("data-href").ifBlank {
-                    Regex("""(?:location\.href|location)\s*=\s*['"]([^'"]+)['"]""")
-                        .find(onclick)?.groupValues?.get(1).orEmpty()
+        if (seasonCards.isEmpty()) {
+            val elements = doc.select("div.epAll a")
+            if (elements.isEmpty()) {
+                return doc.select("div.shortLink").mapNotNull { element ->
+                    val rawUrl = element.selectFirst("span#liskSh")?.text()?.trim()
+                        .orEmpty()
+                        .ifBlank { element.selectFirst("a[href]")?.attr("href").orEmpty() }
+                    val episodeUrl = resolveUrl(rawUrl, anime.url) ?: return@mapNotNull null
+                    SEpisode.create().apply {
+                        url = episodeUrl
+                        name = "مشاهدة"
+                    }
                 }
             }
-            val url = resolveUrl(rawHref, anime.url) ?: return@forEach
-            if (url == anime.url || url.endsWith("#") || url.startsWith("javascript:", true)) return@forEach
 
-            val label = link.ownText().ifBlank { link.text() }.trim()
-            if (label.contains("باقي الحلقات") || label.contains("المزيد")) return@forEach
-            episodeLinks[url] = label to url
+            return elements.map { element ->
+                val episodeUrl = element.absUrl("href").ifBlank {
+                    resolveUrl(element.attr("href"), anime.url).orEmpty()
+                }
+                SEpisode.create().apply {
+                    url = episodeUrl
+                    name = element.text().trim()
+                    episode_number = Regex("""\d+(?:\.\d+)?""")
+                        .find(element.text())?.value?.toFloatOrNull() ?: -1f
+                }
+            }.filter { it.url.isNotBlank() }.reversed()
         }
 
-        return episodeLinks.mapNotNull { (url, data) ->
-            val label = data.first
-            val number = Regex("""(?:الحلقة\s*)?(\d+)""").find(label)
-                ?.groupValues?.get(1)?.toFloatOrNull()
-                ?: Regex("""(?:episode|ep|الحلقة)[-/ _]*(\d+)""", RegexOption.IGNORE_CASE)
-                    .find(url)?.groupValues?.get(1)?.toFloatOrNull()
-                ?: Regex("""-(\d+)/?$""").find(url)?.groupValues?.get(1)?.toFloatOrNull()
-            val displayName = label.ifBlank {
-                number?.let { "الحلقة ${it.toInt()}" } ?: return@mapNotNull null
+        val episodes = mutableListOf<SEpisode>()
+        for (season in seasonCards) {
+            val seasonDocument = if (season.selectFirst("div.seasonDiv.active") != null) {
+                doc
+            } else {
+                val onclick = season.selectFirst("div.seasonDiv")?.attr("onclick").orEmpty()
+                val seasonPath = Regex("""['"]([^'"]+)['"]""")
+                    .find(onclick)?.groupValues?.get(1) ?: continue
+                val seasonUrl = resolveUrl(seasonPath, anime.url) ?: continue
+                document(seasonUrl)
             }
-            SEpisode.create().apply {
-                this.url = url
-                name = displayName
-                episode_number = number ?: 0f
+
+            val seasonName = seasonDocument.select("div.seasonDiv.active > div.title").text().trim()
+            seasonDocument.select("div.epAll a").forEach { element ->
+                val episodeUrl = element.absUrl("href").ifBlank {
+                    resolveUrl(element.attr("href"), seasonDocument.location()).orEmpty()
+                }
+                if (episodeUrl.isBlank()) return@forEach
+
+                episodes += SEpisode.create().apply {
+                    url = episodeUrl
+                    name = listOf(seasonName, element.text().trim())
+                        .filter { it.isNotBlank() }
+                        .joinToString(" : ")
+                    episode_number = Regex("""\d+(?:\.\d+)?""")
+                        .find(element.text())?.value?.toFloatOrNull() ?: -1f
+                }
             }
-        }.sortedWith(compareBy<SEpisode> { it.episode_number }.thenBy { it.name })
+        }
+
+        return episodes.asReversed().distinctBy { it.url }
     }
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val doc = document(episode.url) ?: return emptyList()
-        val servers = doc.select(".tabs-ul li[onclick], .tabs-ul a[onclick], .tabs-ul [data-src], .tabs-ul [data-url]")
-        val hosters = servers.mapIndexedNotNull { index, item ->
-            val raw = listOf("onclick", "href", "data-src", "data-url", "src")
-                .map { item.attr(it) }.filter { it.isNotBlank() }.joinToString(" ")
-                .replace("&amp;", "&").replace("\\\\/", "/")
-            val match = Regex("""(?:https?:)?//[^'")\\s]*video_player\\?[^'")\\s]*player_token=[^'")\\s]*|/?[^'")\\s]*video_player\\?[^'")\\s]*player_token=[^'")\\s]*""", RegexOption.IGNORE_CASE)
-                .find(raw)?.value ?: return@mapIndexedNotNull null
-            val playerUrl = resolveUrl(match, episode.url) ?: return@mapIndexedNotNull null
+        val doc = document(episode.url)
+        val serverUrlRegex = Regex("""['"](https?://[^'"]+)['"]""", RegexOption.IGNORE_CASE)
+
+        return doc.select("li:contains(سيرفر)").mapNotNull { element ->
+            val rawUrl = serverUrlRegex.find(element.attr("onclick"))
+                ?.groupValues?.get(1)
+                ?: return@mapNotNull null
+
             Hoster(
-                hosterUrl = playerUrl,
-                hosterName = item.text().trim().ifBlank { "سيرفر " + (index + 1) },
+                hosterUrl = rawUrl,
+                hosterName = element.text().trim().ifBlank { "سيرفر" },
             )
-        }
-        return hosters.distinctBy { it.hosterUrl }
+        }.distinctBy { it.hosterUrl }
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
