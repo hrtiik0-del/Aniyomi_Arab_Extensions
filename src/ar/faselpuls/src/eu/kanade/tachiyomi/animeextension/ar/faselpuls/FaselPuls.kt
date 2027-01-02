@@ -27,7 +27,7 @@ class FaselPuls : Source() {
 
     override val name = "FaselPuls"
     override val lang = "ar"
-    override val baseUrl = "https://www.faselhd.cc"
+    override val baseUrl = "https://web1212x.faselhdx.life"
     override val supportsLatest = true
 
     override fun headersBuilder(): Headers.Builder =
