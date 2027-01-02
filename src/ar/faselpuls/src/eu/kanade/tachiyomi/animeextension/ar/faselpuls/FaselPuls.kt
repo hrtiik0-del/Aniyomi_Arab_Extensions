@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.ar.faselpuls
 
 import androidx.preference.PreferenceScreen
+import app.cash.quickjs.QuickJs
+import kotlinx.serialization.encodeToString
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -252,35 +254,81 @@ class FaselPuls : Source() {
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        // Match the reference FaselHD request flow: the player page is requested
-        // with the source's root Referer, not the player URL as its own Referer.
-        val playerDoc = document(hoster.hosterUrl)
-        val scriptData = playerDoc.select(
-            "script:containsData(video), script:containsData(mainPlayer)",
-        ).joinToString("\n") { it.data() }
-        val html = (scriptData + "\n" + playerDoc.html())
+        val playerDoc = document(hoster.hosterUrl, "$baseUrl/")
+        val scripts = playerDoc.select("script:containsData(video), script:containsData(mainPlayer)")
+            .joinToString("\n") { it.data() }
+        if (scripts.isBlank()) return emptyList()
+
+        val decoded = runCatching {
+            val synchrony = context.assets.open(SYNCHRONY_ASSET).bufferedReader().use { it.readText() }
+            val exportRegex = Regex("""export\{(.*) as Deobfuscator,(.*) as Transformer\};""")
+            val match = exportRegex.find(synchrony) ?: return@runCatching null
+            val (deobfuscator, transformer) = match.destructured
+            val executable = synchrony.replace(
+                match.value,
+                "const Deobfuscator = $deobfuscator, Transformer = $transformer;",
+            )
+            val sourceLiteral = json.encodeToString(scripts)
+            QuickJs.create().use { engine ->
+                engine.evaluate("globalThis.console = { log: () => {}, warn: () => {}, error: () => {}, trace: () => {} };")
+                engine.evaluate(executable)
+                engine.evaluate("new Deobfuscator().deobfuscateSource($sourceLiteral)") as? String
+            }
+        }.getOrNull().orEmpty()
+
+        val playerText = decoded.ifBlank { scripts }
             .replace("\\\\/", "/")
             .replace("\\\\u0026", "&")
             .replace("&amp;", "&")
+        val playlistUrls = playlistRegex.findAll(playerText).map { it.value.trim() }
+            .mapNotNull { raw ->
+                val absolute = if (raw.startsWith("//")) "https:$raw" else raw
+                resolveUrl(absolute, hoster.hosterUrl)
+            }.distinct()
 
-        val rawUrls = playlistRegex.findAll(html)
-            .map { it.value.trim().removeSurrounding("\"") }
-            .toList()
+        val videoHeaders = requestHeaders(hoster.hosterUrl)
+        val videos = mutableListOf<Video>()
+        for (playlistUrl in playlistUrls) {
+            val playlistText = runCatching {
+                client.get(playlistUrl, videoHeaders, CacheControl.FORCE_NETWORK)
+                    .use { it.body.string() }
+            }.getOrNull() ?: continue
 
-        val urls = rawUrls.mapNotNull { raw ->
-            val normalized = if (raw.startsWith("//")) "https:$raw" else raw
-            resolveUrl(normalized, hoster.hosterUrl)
-        }.filter { it.contains(".m3u8", true) }.distinct()
+            val lines = playlistText.lineSequence().map(String::trim).toList()
+            val streamTag = Regex("""#EXT-X-STREAM-INF:([^\r\n]+)""")
+            var foundVariant = false
+            lines.forEachIndexed { index, line ->
+                val tag = streamTag.find(line) ?: return@forEachIndexed
+                val uri = lines.drop(index + 1).firstOrNull { it.isNotBlank() && !it.startsWith("#") }
+                    ?: return@forEachIndexed
+                val variantUrl = runCatching {
+                    playlistUrl.toHttpUrl().resolve(uri)?.toString()
+                }.getOrNull() ?: return@forEachIndexed
+                val resolution = Regex("""RESOLUTION=\d+x(\d+)""")
+                    .find(tag.groupValues[1])?.groupValues?.get(1)?.toIntOrNull()
+                videos += Video(
+                    videoUrl = variantUrl,
+                    videoTitle = resolution?.let { "${it}p" } ?: hoster.hosterName,
+                    resolution = resolution,
+                    headers = videoHeaders,
+                )
+                foundVariant = true
+            }
 
-        return urls.map { url ->
-            val quality = Regex("""(2160|1440|1080|720|480|360)(?:p)?""", RegexOption.IGNORE_CASE)
-                .find(url)?.groupValues?.get(1)?.toIntOrNull()
-            Video(
-                videoUrl = url,
-                videoTitle = quality?.let { "${it}p" } ?: hoster.hosterName,
-                resolution = quality,
-                headers = requestHeaders(),
-            )
+            if (!foundVariant && playlistText.contains("#EXTM3U")) {
+                videos += Video(
+                    videoUrl = playlistUrl,
+                    videoTitle = hoster.hosterName.ifBlank { "HLS" },
+                    headers = videoHeaders,
+                )
+            }
         }
+
+        return videos.distinctBy { it.videoUrl }
+            .sortedByDescending { it.resolution ?: 0 }
+    }
+
+    private companion object {
+        private const val SYNCHRONY_ASSET = "synchrony-v2.4.5.1.js"
     }
 }
