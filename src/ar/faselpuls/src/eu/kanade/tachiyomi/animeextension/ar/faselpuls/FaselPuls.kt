@@ -167,23 +167,48 @@ class FaselPuls : Source() {
     }
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = document(anime.url) ?: return emptyList()
-        return doc.select("#epAll a[href], .epAll a[href]")
-            .mapNotNull { link ->
-                val url = link.attr("abs:href")
-                val label = link.text().trim()
-                val number = Regex("""(?:الحلقة\s*)?(\d+)""").find(label)
-                    ?.groupValues?.get(1)?.toFloatOrNull()
-                    ?: Regex("""-(\d+)/?$""").find(url)?.groupValues?.get(1)?.toFloatOrNull()
-                    ?: return@mapNotNull null
-                SEpisode.create().apply {
-                    this.url = url
-                    name = label.ifBlank { "الحلقة " + number.toInt() }
-                    episode_number = number
+        val doc = document(anime.url)
+        val episodeLinks = linkedMapOf<String, Pair<String, String>>()
+
+        // Keep the same primary container used by the working Cloudstream source,
+        // while accepting the equivalent class and common lazy-link attributes.
+        val candidates = doc.select(
+            "div#epAll a, #epAll a, .epAll a, [id*=epAll] a, " +
+                ".episodes a, .episode-list a, .episodesList a",
+        )
+
+        candidates.forEach { link ->
+            val onclick = link.attr("onclick")
+            val rawHref = link.attr("href").ifBlank {
+                link.attr("data-href").ifBlank {
+                    Regex("""(?:location\.href|location)\s*=\s*['"]([^'"]+)['"]""")
+                        .find(onclick)?.groupValues?.get(1).orEmpty()
                 }
             }
-            .distinctBy { it.url }
-            .sortedBy { it.episode_number }
+            val url = resolveUrl(rawHref, anime.url) ?: return@forEach
+            if (url == anime.url || url.endsWith("#") || url.startsWith("javascript:", true)) return@forEach
+
+            val label = link.ownText().ifBlank { link.text() }.trim()
+            if (label.contains("باقي الحلقات") || label.contains("المزيد")) return@forEach
+            episodeLinks[url] = label to url
+        }
+
+        return episodeLinks.mapNotNull { (url, data) ->
+            val label = data.first
+            val number = Regex("""(?:الحلقة\s*)?(\d+)""").find(label)
+                ?.groupValues?.get(1)?.toFloatOrNull()
+                ?: Regex("""(?:episode|ep|الحلقة)[-/ _]*(\d+)""", RegexOption.IGNORE_CASE)
+                    .find(url)?.groupValues?.get(1)?.toFloatOrNull()
+                ?: Regex("""-(\d+)/?$""").find(url)?.groupValues?.get(1)?.toFloatOrNull()
+            val displayName = label.ifBlank {
+                number?.let { "الحلقة ${it.toInt()}" } ?: return@mapNotNull null
+            }
+            SEpisode.create().apply {
+                this.url = url
+                name = displayName
+                episode_number = number ?: 0f
+            }
+        }.sortedWith(compareBy<SEpisode> { it.episode_number }.thenBy { it.name })
     }
 
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
