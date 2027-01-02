@@ -39,7 +39,7 @@ class FaselPuls : Source() {
             .build()
 
     private val playlistRegex = Regex(
-        """https?://[^\s"'<>\\]+?\.m3u8(?:\?[^\s"'<>\\]*)?""",
+        """(?:https?:)?//[^\s"'<>\\]+?\.m3u8(?:\?[^\s"'<>\\]*)?""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -252,30 +252,34 @@ class FaselPuls : Source() {
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val playerDoc = document(hoster.hosterUrl, hoster.hosterUrl.substringBefore("/video_player"))
-            ?: return emptyList()
-        val html = playerDoc.html().replace("\\\\/", "/").replace("\\\\u0026", "&")
-        val rawUrls = playlistRegex.findAll(html).map { it.value }
-            .toMutableList()
-        playerDoc.select("source[src], video[src], iframe[src], [data-src]")
-            .forEach { element ->
-                listOf("src", "data-src").forEach { attr ->
-                    val value = element.attr(attr)
-                    if (value.contains(".m3u8", true) || value.contains(".mp4", true)) rawUrls += value
-                }
-            }
-        val urls = rawUrls.mapNotNull { resolveUrl(it, hoster.hosterUrl) }
-            .filter { it.contains(".m3u8", true) || it.contains(".mp4", true) }
-            .distinct()
+        // Match the reference FaselHD request flow: the player page is requested
+        // with the source's root Referer, not the player URL as its own Referer.
+        val playerDoc = document(hoster.hosterUrl) 
+        val scriptData = playerDoc.select(
+            "script:containsData(video), script:containsData(mainPlayer)",
+        ).joinToString("\n") { it.data() }
+        val html = (scriptData + "\n" + playerDoc.html())
+            .replace("\\\\/", "/")
+            .replace("\\\\u0026", "&")
+            .replace("&amp;", "&")
+
+        val rawUrls = playlistRegex.findAll(html)
+            .map { it.value.trim().removeSurrounding("\\\"") }
+            .toList()
+
+        val urls = rawUrls.mapNotNull { raw ->
+            val normalized = if (raw.startsWith("//")) "https:$raw" else raw
+            resolveUrl(normalized, hoster.hosterUrl)
+        }.filter { it.contains(".m3u8", true) }.distinct()
 
         return urls.map { url ->
             val quality = Regex("""(2160|1440|1080|720|480|360)(?:p)?""", RegexOption.IGNORE_CASE)
                 .find(url)?.groupValues?.get(1)?.toIntOrNull()
             Video(
                 videoUrl = url,
-                videoTitle = quality?.let { "$it p" } ?: hoster.hosterName,
+                videoTitle = quality?.let { "${it}p" } ?: hoster.hosterName,
                 resolution = quality,
-                headers = requestHeaders(hoster.hosterUrl),
+                headers = requestHeaders(),
             )
         }
     }
